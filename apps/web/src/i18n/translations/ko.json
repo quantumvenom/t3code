@@ -21853,5 +21853,34 @@
   "b04d07a7e53f477b": "받아쓰기를 전사하는 OpenRouter 모델입니다.",
   "e7099a2abf7a2773": "tts 텍스트 음성 변환 소리 내어 읽기 음성 재생 Grok OpenRouter ElevenLabs",
   "9cbfb8fc9be6b579": ["풀 리퀘스트 ", ["references"], " 감시 중"],
-  "8aa9ad39cfb09049": "릴레이가 이 환경의 에이전트 활동 업데이트를 제한하고 있습니다."
+  "8aa9ad39cfb09049": "릴레이가 이 환경의 에이전트 활동 업데이트를 제한하고 있습니다.",
+  "d4111b58decfa721": "초기화 시간을 알 수 없음",
+  "8c3b343082874d71": "지금 초기화",
+  "0e8aa080b43f253c": "초기화까지 1일 미만(1분 미만)",
+  "aa8eb592a395de3c": ["초기화까지 1일 미만(", ["duration"], ")"],
+  "16618ce21069f205": [
+    [
+      "days",
+      "plural",
+      {
+        "other": ["초기화까지 ", ["days"], "일"]
+      }
+    ]
+  ],
+  "798492d1ff8fbac4": [
+    [
+      "days",
+      "plural",
+      {
+        "other": ["초기화까지 ", ["days"], "일 ", ["hours"], "시간"]
+      }
+    ]
+  ],
+  "dc2dba10a4ff852d": [["percent"], "% 남음"],
+  "3e43573d515326aa": "보고된 사용 한도가 없음",
+  "f3b57c5c12a99d93": [["window"], ": ", ["percent"], "% 남음 · 외 ", ["count"], "개"],
+  "6544c8e57f38fae1": [["window"], ": ", ["percent"], "% 남음"],
+  "dd5ec2fa13eb27da": ["자세한 내용은 ", ["label"], "에서 확인"],
+  "0a9c33d31da599d6": [["provider"], ". ", ["remaining"], ". ", ["reset"]],
+  "86f5d4e10df05156": [["provider"], ". ", ["remaining"]]
 }

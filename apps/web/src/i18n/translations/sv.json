@@ -22879,5 +22879,36 @@
   "b04d07a7e53f477b": "OpenRouter-modellen som transkriberar din diktering.",
   "e7099a2abf7a2773": "tts text till tal uppläsning läs upp röst uppspelning Grok OpenRouter ElevenLabs",
   "9cbfb8fc9be6b579": ["Bevakar pull requests ", ["references"]],
-  "8aa9ad39cfb09049": "Reläet begränsar uppdateringar av agentaktivitet från den här miljön."
+  "8aa9ad39cfb09049": "Reläet begränsar uppdateringar av agentaktivitet från den här miljön.",
+  "d4111b58decfa721": "Återställningstid saknas",
+  "8c3b343082874d71": "Återställs nu",
+  "0e8aa080b43f253c": "Återställs om mindre än 1 dag (under 1 min)",
+  "aa8eb592a395de3c": ["Återställs om mindre än 1 dag (", ["duration"], ")"],
+  "16618ce21069f205": [
+    [
+      "days",
+      "plural",
+      {
+        "one": ["Återställs om ", ["days"], " dag"],
+        "other": ["Återställs om ", ["days"], " dagar"]
+      }
+    ]
+  ],
+  "798492d1ff8fbac4": [
+    [
+      "days",
+      "plural",
+      {
+        "one": ["Återställs om ", ["days"], " dag och ", ["hours"], " tim"],
+        "other": ["Återställs om ", ["days"], " dagar och ", ["hours"], " tim"]
+      }
+    ]
+  ],
+  "dc2dba10a4ff852d": [["percent"], " % kvar"],
+  "3e43573d515326aa": "Inga användningsgränser rapporterade",
+  "f3b57c5c12a99d93": [["window"], ": ", ["percent"], " % kvar · +", ["count"], " till"],
+  "6544c8e57f38fae1": [["window"], ": ", ["percent"], " % kvar"],
+  "dd5ec2fa13eb27da": ["Se ", ["label"], " för mer information"],
+  "0a9c33d31da599d6": [["provider"], ". ", ["remaining"], ". ", ["reset"]],
+  "86f5d4e10df05156": [["provider"], ". ", ["remaining"]]
 }

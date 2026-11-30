@@ -23141,5 +23141,36 @@
   "b04d07a7e53f477b": "Le modèle OpenRouter qui transcrit votre dictée.",
   "e7099a2abf7a2773": "tts synthèse vocale parler lecture à voix haute voix lecture Grok OpenRouter ElevenLabs",
   "9cbfb8fc9be6b579": ["Suivi des demandes de fusion ", ["references"]],
-  "8aa9ad39cfb09049": "Le relais limite les mises à jour d'activité de l'agent provenant de cet environnement."
+  "8aa9ad39cfb09049": "Le relais limite les mises à jour d'activité de l'agent provenant de cet environnement.",
+  "d4111b58decfa721": "Heure de réinitialisation indisponible",
+  "8c3b343082874d71": "Réinitialisation en cours",
+  "0e8aa080b43f253c": "Réinitialisation dans moins d’un jour (moins de 1 min)",
+  "aa8eb592a395de3c": ["Réinitialisation dans moins d’un jour (", ["duration"], ")"],
+  "16618ce21069f205": [
+    [
+      "days",
+      "plural",
+      {
+        "one": ["Réinitialisation dans ", ["days"], " jour"],
+        "other": ["Réinitialisation dans ", ["days"], " jours"]
+      }
+    ]
+  ],
+  "798492d1ff8fbac4": [
+    [
+      "days",
+      "plural",
+      {
+        "one": ["Réinitialisation dans ", ["days"], " jour et ", ["hours"], " h"],
+        "other": ["Réinitialisation dans ", ["days"], " jours et ", ["hours"], " h"]
+      }
+    ]
+  ],
+  "dc2dba10a4ff852d": [["percent"], " % restants"],
+  "3e43573d515326aa": "Aucune limite d’utilisation signalée",
+  "f3b57c5c12a99d93": [["window"], " : ", ["percent"], " % restants · +", ["count"], " de plus"],
+  "6544c8e57f38fae1": [["window"], " : ", ["percent"], " % restants"],
+  "dd5ec2fa13eb27da": ["Consultez ", ["label"], " pour plus de détails"],
+  "0a9c33d31da599d6": [["provider"], ". ", ["remaining"], ". ", ["reset"]],
+  "86f5d4e10df05156": [["provider"], ". ", ["remaining"]]
 }
