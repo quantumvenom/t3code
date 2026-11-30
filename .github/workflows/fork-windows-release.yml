@@ -1,0 +1,163 @@
+name: Fork Windows Desktop Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+      - "!v*-nightly.*"
+      - "!v*-preview.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version without leading v (e.g. 0.1.13). Defaults to apps/desktop/package.json version."
+        required: false
+        type: string
+
+concurrency:
+  group: fork-win-release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build_and_release:
+    name: Build & publish Windows x64 installer
+    if: github.repository != 'pingdotgg/t3code'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          git init .
+          git config core.longpaths true
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git fetch --no-tags --depth=1 origin "${GITHUB_SHA}"
+          git sparse-checkout set --no-cone '/*' '!/.repos/'
+          git -c checkout.workers=0 checkout --detach FETCH_HEAD
+
+      - name: Resolve release version
+        id: meta
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$INPUT_VERSION" ]]; then
+            version="${INPUT_VERSION#v}"
+          elif [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$(node -p 'require("./apps/desktop/package.json").version')"
+          fi
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid version: $version" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/desktop... --filter=@t3tools/web... --filter=t3... --filter=@t3tools/scripts...
+
+      - name: Cache resource monitor
+        id: resource_monitor_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: native/resource-monitor/target/x86_64-pc-windows-msvc/release/t3-resource-monitor.exe
+          key: fork-resource-monitor-win-x64-${{ hashFiles('.cargo/config.toml', 'native/resource-monitor/Cargo.lock', 'native/resource-monitor/Cargo.toml', 'native/resource-monitor/build.rs', 'native/resource-monitor/src/**') }}
+
+      - name: Setup Rust
+        if: steps.resource_monitor_cache.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+
+      - name: Build resource monitor
+        if: steps.resource_monitor_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target x86_64-pc-windows-msvc
+
+      - name: Download matching upstream WSL runtime (optional)
+        id: wsl
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p wsl-runtime
+          url="https://github.com/pingdotgg/t3code/releases/download/${TAG}/t3-${VERSION}-linux-x64.tar.gz"
+          dest="wsl-runtime/t3-${VERSION}-linux-x64.tar.gz"
+          if curl -fsSL --retry 3 -o "$dest" "$url"; then
+            echo "path=$dest" >> "$GITHUB_OUTPUT"
+            echo "Bundling upstream WSL runtime from $url"
+          else
+            rm -f "$dest"
+            echo "path=" >> "$GITHUB_OUTPUT"
+            echo "Upstream WSL runtime not found at $url; building without embedded WSL runtime."
+          fi
+
+      - name: Enable T3 Connect public config & align versions
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ -f .env.example && ! -f .env ]]; then
+            cp .env.example .env
+          fi
+          node scripts/update-release-package-versions.ts "$VERSION"
+
+      - name: Build Windows x64 NSIS installer
+        shell: bash
+        env:
+          T3CODE_DESKTOP_UPDATE_REPOSITORY: ${{ github.repository }}
+          T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: "true"
+          # Skip pre-warming V8 server-compile-cache on Windows so the payload matches upstream's <=80 file limit.
+          T3CODE_DESKTOP_UNTRUSTED_BUNDLE: "true"
+          WSL_PATH: ${{ steps.wsl.outputs.path }}
+        run: |
+          set -euo pipefail
+          args=(
+            --platform win
+            --target nsis
+            --arch x64
+            --build-version "${{ steps.meta.outputs.version }}"
+            --verbose
+          )
+          if [[ -n "$WSL_PATH" ]]; then
+            args+=(--wsl-runtime "$WSL_PATH")
+          fi
+          vp run dist:desktop:artifact "${args[@]}"
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          assets=(release/*.exe release/*.blockmap release/latest.yml)
+          if [[ "${#assets[@]}" -eq 0 ]]; then
+            echo "No release assets found in release/" >&2
+            ls -la release/ || true
+            exit 1
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${assets[@]}" --clobber
+          else
+            gh release create "$TAG" "${assets[@]}" \
+              --title "T3 Code Fork ${TAG}" \
+              --notes "Personal fork build based on pingdotgg/t3code ${TAG} with sidebar provider usage rings (Claude, OpenAI, Antigravity)." \
+              --latest
+          fi
