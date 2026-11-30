@@ -23121,5 +23121,36 @@
   "020d18c320e5dd3f": "Move down",
   "f706aecb14cff5d5": ["Input: ", ["tokens"], ", ", ["cached"], " cached"],
   "4dfea773d58f15a8": ["Input: ", ["tokens"]],
-  "a9de1f058a7e1f55": ["Output: ", ["tokens"]]
+  "a9de1f058a7e1f55": ["Output: ", ["tokens"]],
+  "d4111b58decfa721": "Reset time unavailable",
+  "8c3b343082874d71": "Resets now",
+  "0e8aa080b43f253c": "Less than 1 day until reset (under 1m)",
+  "aa8eb592a395de3c": ["Less than 1 day until reset (", ["duration"], ")"],
+  "16618ce21069f205": [
+    [
+      "days",
+      "plural",
+      {
+        "one": [["days"], " day until reset"],
+        "other": [["days"], " days until reset"]
+      }
+    ]
+  ],
+  "798492d1ff8fbac4": [
+    [
+      "days",
+      "plural",
+      {
+        "one": [["days"], " day ", ["hours"], "h until reset"],
+        "other": [["days"], " days ", ["hours"], "h until reset"]
+      }
+    ]
+  ],
+  "dc2dba10a4ff852d": [["percent"], "% left"],
+  "3e43573d515326aa": "No usage limits reported",
+  "f3b57c5c12a99d93": [["window"], ": ", ["percent"], "% left · +", ["count"], " more"],
+  "6544c8e57f38fae1": [["window"], ": ", ["percent"], "% left"],
+  "dd5ec2fa13eb27da": ["See ", ["label"], " for details"],
+  "0a9c33d31da599d6": [["provider"], ". ", ["remaining"], ". ", ["reset"]],
+  "86f5d4e10df05156": [["provider"], ". ", ["remaining"]]
 }

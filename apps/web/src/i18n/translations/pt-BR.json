@@ -23429,5 +23429,36 @@
   "020d18c320e5dd3f": "Mover para baixo",
   "f706aecb14cff5d5": ["Entrada: ", ["tokens"], ", ", ["cached"], " em cache"],
   "4dfea773d58f15a8": ["Entrada: ", ["tokens"]],
-  "a9de1f058a7e1f55": ["Saída: ", ["tokens"]]
+  "a9de1f058a7e1f55": ["Saída: ", ["tokens"]],
+  "d4111b58decfa721": "Horário de redefinição indisponível",
+  "8c3b343082874d71": "Redefinição agora",
+  "0e8aa080b43f253c": "Redefinição em menos de 1 dia (menos de 1 min)",
+  "aa8eb592a395de3c": ["Redefinição em menos de 1 dia (", ["duration"], ")"],
+  "16618ce21069f205": [
+    [
+      "days",
+      "plural",
+      {
+        "one": ["Redefinição em ", ["days"], " dia"],
+        "other": ["Redefinição em ", ["days"], " dias"]
+      }
+    ]
+  ],
+  "798492d1ff8fbac4": [
+    [
+      "days",
+      "plural",
+      {
+        "one": ["Redefinição em ", ["days"], " dia e ", ["hours"], " h"],
+        "other": ["Redefinição em ", ["days"], " dias e ", ["hours"], " h"]
+      }
+    ]
+  ],
+  "dc2dba10a4ff852d": [["percent"], "% restante"],
+  "3e43573d515326aa": "Nenhum limite de uso informado",
+  "f3b57c5c12a99d93": [["window"], ": ", ["percent"], "% restante · +", ["count"]],
+  "6544c8e57f38fae1": [["window"], ": ", ["percent"], "% restante"],
+  "dd5ec2fa13eb27da": ["Consulte ", ["label"], " para ver os detalhes"],
+  "0a9c33d31da599d6": [["provider"], ". ", ["remaining"], ". ", ["reset"]],
+  "86f5d4e10df05156": [["provider"], ". ", ["remaining"]]
 }
