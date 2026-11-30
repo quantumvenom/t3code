@@ -13018,5 +13018,18 @@
       "v": "v"
     },
     " de plus dans Éléments associés"
-  ]
+  ],
+  "22b4900ff385eebe": "Heure de réinitialisation indisponible",
+  "70dfc61f23de077a": "Réinitialisation en cours",
+  "befa9767e90fecec": "Réinitialisation dans moins d’un jour (moins de 1 min)",
+  "f9db143f6a028c71": "Réinitialisation dans moins d’un jour ({duration})",
+  "8eb9a88ff9820ae3": "{days, plural, one {Réinitialisation dans {days} jour} other {Réinitialisation dans {days} jours}}",
+  "7c0c0882681f8b40": "{days, plural, one {Réinitialisation dans {days} jour et {hours} h} other {Réinitialisation dans {days} jours et {hours} h}}",
+  "df130193fd8be551": "{percent} % restants",
+  "615d3795cee8b00c": "Aucune limite d’utilisation signalée",
+  "bc759336a0f29e5f": "{window} : {percent} % restants · +{count} de plus",
+  "f34f03bd528f8d85": "{window} : {percent} % restants",
+  "ddbcfa64949b7f29": "Consultez {label} pour plus de détails",
+  "fb466b4b758493e1": "{provider}. {remaining}. {reset}",
+  "0607a79ba394cfe7": "{provider}. {remaining}"
 }

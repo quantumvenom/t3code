@@ -12951,5 +12951,18 @@
       "v": "v"
     },
     "개 더 보기"
-  ]
+  ],
+  "22b4900ff385eebe": "초기화 시간을 알 수 없음",
+  "70dfc61f23de077a": "지금 초기화",
+  "befa9767e90fecec": "초기화까지 1일 미만(1분 미만)",
+  "f9db143f6a028c71": "초기화까지 1일 미만({duration})",
+  "8eb9a88ff9820ae3": "초기화까지 {days}일",
+  "7c0c0882681f8b40": "초기화까지 {days}일 {hours}시간",
+  "df130193fd8be551": "{percent}% 남음",
+  "615d3795cee8b00c": "보고된 사용 한도가 없음",
+  "bc759336a0f29e5f": "{window}: {percent}% 남음 · 외 {count}개",
+  "f34f03bd528f8d85": "{window}: {percent}% 남음",
+  "ddbcfa64949b7f29": "자세한 내용은 {label}에서 확인",
+  "fb466b4b758493e1": "{provider}. {remaining}. {reset}",
+  "0607a79ba394cfe7": "{provider}. {remaining}"
 }

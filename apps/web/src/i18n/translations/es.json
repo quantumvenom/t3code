@@ -13013,5 +13013,18 @@
       "v": "v"
     },
     " más en Elementos vinculados"
-  ]
+  ],
+  "22b4900ff385eebe": "Hora de restablecimiento no disponible",
+  "70dfc61f23de077a": "Se restablece ahora",
+  "befa9767e90fecec": "Se restablece en menos de 1 día (en menos de 1 min)",
+  "f9db143f6a028c71": "Se restablece en menos de 1 día ({duration})",
+  "8eb9a88ff9820ae3": "{days, plural, one {Se restablece en {days} día} other {Se restablece en {days} días}}",
+  "7c0c0882681f8b40": "{days, plural, one {Se restablece en {days} día y {hours} h} other {Se restablece en {days} días y {hours} h}}",
+  "df130193fd8be551": "Queda el {percent} %",
+  "615d3795cee8b00c": "No se han comunicado límites de uso",
+  "bc759336a0f29e5f": "{window}: queda el {percent} % · +{count} más",
+  "f34f03bd528f8d85": "{window}: queda el {percent} %",
+  "ddbcfa64949b7f29": "Consulta {label} para obtener más detalles",
+  "fb466b4b758493e1": "{provider}. {remaining}. {reset}",
+  "0607a79ba394cfe7": "{provider}. {remaining}"
 }

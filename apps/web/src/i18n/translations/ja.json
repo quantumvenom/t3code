@@ -12954,5 +12954,18 @@
       "v": "v"
     },
     " 件をリンクされた項目で表示"
-  ]
+  ],
+  "22b4900ff385eebe": "リセット時刻は不明です",
+  "70dfc61f23de077a": "まもなくリセット",
+  "befa9767e90fecec": "リセットまで1日未満（1分未満）",
+  "f9db143f6a028c71": "リセットまで1日未満（{duration}）",
+  "8eb9a88ff9820ae3": "リセットまで{days}日",
+  "7c0c0882681f8b40": "リセットまで{days}日と{hours}時間",
+  "df130193fd8be551": "残り{percent}%",
+  "615d3795cee8b00c": "使用量の上限情報がありません",
+  "bc759336a0f29e5f": "{window}：残り{percent}% · 他{count}件",
+  "f34f03bd528f8d85": "{window}：残り{percent}%",
+  "ddbcfa64949b7f29": "詳細は{label}を参照",
+  "fb466b4b758493e1": "{provider}。{remaining}。{reset}",
+  "0607a79ba394cfe7": "{provider}。{remaining}"
 }

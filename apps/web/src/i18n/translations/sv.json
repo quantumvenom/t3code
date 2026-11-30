@@ -13025,5 +13025,18 @@
       "v": "v"
     },
     " till i Länkade objekt"
-  ]
+  ],
+  "22b4900ff385eebe": "Återställningstid saknas",
+  "70dfc61f23de077a": "Återställs nu",
+  "befa9767e90fecec": "Återställs om mindre än 1 dag (under 1 min)",
+  "f9db143f6a028c71": "Återställs om mindre än 1 dag ({duration})",
+  "8eb9a88ff9820ae3": "{days, plural, one {Återställs om {days} dag} other {Återställs om {days} dagar}}",
+  "7c0c0882681f8b40": "{days, plural, one {Återställs om {days} dag och {hours} tim} other {Återställs om {days} dagar och {hours} tim}}",
+  "df130193fd8be551": "{percent} % kvar",
+  "615d3795cee8b00c": "Inga användningsgränser rapporterade",
+  "bc759336a0f29e5f": "{window}: {percent} % kvar · +{count} till",
+  "f34f03bd528f8d85": "{window}: {percent} % kvar",
+  "ddbcfa64949b7f29": "Se {label} för mer information",
+  "fb466b4b758493e1": "{provider}. {remaining}. {reset}",
+  "0607a79ba394cfe7": "{provider}. {remaining}"
 }

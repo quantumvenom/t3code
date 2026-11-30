@@ -13027,5 +13027,18 @@
       "v": "v"
     },
     " more in Linked items"
-  ]
+  ],
+  "22b4900ff385eebe": "Reset time unavailable",
+  "70dfc61f23de077a": "Resets now",
+  "befa9767e90fecec": "Less than 1 day until reset (under 1m)",
+  "f9db143f6a028c71": "Less than 1 day until reset ({duration})",
+  "8eb9a88ff9820ae3": "{days, plural, one {{days} day until reset} other {{days} days until reset}}",
+  "7c0c0882681f8b40": "{days, plural, one {{days} day {hours}h until reset} other {{days} days {hours}h until reset}}",
+  "df130193fd8be551": "{percent}% left",
+  "615d3795cee8b00c": "No usage limits reported",
+  "bc759336a0f29e5f": "{window}: {percent}% left · +{count} more",
+  "f34f03bd528f8d85": "{window}: {percent}% left",
+  "ddbcfa64949b7f29": "See {label} for details",
+  "fb466b4b758493e1": "{provider}. {remaining}. {reset}",
+  "0607a79ba394cfe7": "{provider}. {remaining}"
 }

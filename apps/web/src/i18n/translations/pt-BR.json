@@ -13018,5 +13018,18 @@
       "v": "v"
     },
     " mais em Itens vinculados"
-  ]
+  ],
+  "22b4900ff385eebe": "Horário de redefinição indisponível",
+  "70dfc61f23de077a": "Redefinição agora",
+  "befa9767e90fecec": "Redefinição em menos de 1 dia (menos de 1 min)",
+  "f9db143f6a028c71": "Redefinição em menos de 1 dia ({duration})",
+  "8eb9a88ff9820ae3": "{days, plural, one {Redefinição em {days} dia} other {Redefinição em {days} dias}}",
+  "7c0c0882681f8b40": "{days, plural, one {Redefinição em {days} dia e {hours} h} other {Redefinição em {days} dias e {hours} h}}",
+  "df130193fd8be551": "{percent}% restante",
+  "615d3795cee8b00c": "Nenhum limite de uso informado",
+  "bc759336a0f29e5f": "{window}: {percent}% restante · +{count}",
+  "f34f03bd528f8d85": "{window}: {percent}% restante",
+  "ddbcfa64949b7f29": "Consulte {label} para ver os detalhes",
+  "fb466b4b758493e1": "{provider}. {remaining}. {reset}",
+  "0607a79ba394cfe7": "{provider}. {remaining}"
 }

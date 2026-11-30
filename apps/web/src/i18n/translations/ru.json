@@ -13017,5 +13017,18 @@
       "v": "v"
     },
     " в разделе «Привязанные элементы»"
-  ]
+  ],
+  "22b4900ff385eebe": "Время сброса неизвестно",
+  "70dfc61f23de077a": "Сброс происходит сейчас",
+  "befa9767e90fecec": "До сброса меньше суток (меньше 1 мин)",
+  "f9db143f6a028c71": "До сброса меньше суток ({duration})",
+  "8eb9a88ff9820ae3": "{days, plural, one {До сброса {days} день} few {До сброса {days} дня} many {До сброса {days} дней} other {До сброса {days} дня}}",
+  "7c0c0882681f8b40": "{days, plural, one {До сброса {days} день {hours} ч} few {До сброса {days} дня {hours} ч} many {До сброса {days} дней {hours} ч} other {До сброса {days} дня {hours} ч}}",
+  "df130193fd8be551": "Осталось {percent} %",
+  "615d3795cee8b00c": "Данных о лимитах использования нет",
+  "bc759336a0f29e5f": "{window}: осталось {percent} % · ещё {count}",
+  "f34f03bd528f8d85": "{window}: осталось {percent} %",
+  "ddbcfa64949b7f29": "Подробнее в разделе «{label}»",
+  "fb466b4b758493e1": "{provider}. {remaining}. {reset}",
+  "0607a79ba394cfe7": "{provider}. {remaining}"
 }

@@ -13032,5 +13032,18 @@
       "v": "v"
     },
     " 项"
-  ]
+  ],
+  "22b4900ff385eebe": "重置时间未知",
+  "70dfc61f23de077a": "现在重置",
+  "befa9767e90fecec": "不到 1 天后重置（不足 1 分钟）",
+  "f9db143f6a028c71": "不到 1 天后重置（{duration}）",
+  "8eb9a88ff9820ae3": "{days} 天后重置",
+  "7c0c0882681f8b40": "{days} 天 {hours} 小时后重置",
+  "df130193fd8be551": "剩余 {percent}%",
+  "615d3795cee8b00c": "没有报告使用限额",
+  "bc759336a0f29e5f": "{window}：剩余 {percent}% · 另有 {count} 项",
+  "f34f03bd528f8d85": "{window}：剩余 {percent}%",
+  "ddbcfa64949b7f29": "详情请参见{label}",
+  "fb466b4b758493e1": "{provider}。{remaining}。{reset}",
+  "0607a79ba394cfe7": "{provider}。{remaining}"
 }
