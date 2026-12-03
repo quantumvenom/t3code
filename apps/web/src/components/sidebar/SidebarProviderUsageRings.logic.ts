@@ -4,6 +4,8 @@ import {
   collectLimitPools,
   displayLimitWindows,
   providersWithLimits,
+  type LimitAccount,
+  type LimitPool,
   type LimitPoolWindow,
   type LimitPresentations,
 } from "@t3tools/shared/usageLimits";
@@ -41,22 +43,65 @@ export interface SidebarProviderUsage {
   readonly externalUsageLabel?: string;
 }
 
+function isTrackedDriver(driver: ServerProvider["driver"]): boolean {
+  return driver === "claudeAgent" || driver === "codex" || driver === "antigravity";
+}
+
+function summarizePool(pool: LimitPool, now: number): SidebarProviderUsage | null {
+  const [primary, ...secondary] = displayLimitWindows(pool)
+    .toSorted(
+      (left, right) =>
+        WINDOW_PRIORITY[left.kind] - WINDOW_PRIORITY[right.kind] ||
+        windowCoverageRank(left) - windowCoverageRank(right) ||
+        left.remainingPercent - right.remainingPercent,
+    )
+    .map((window) => summarizeWindow(window, now));
+  return primary ? { primary, secondary } : null;
+}
+
 export function collectSidebarProviderUsage(presentations: LimitPresentations, now: number) {
   const usage = new Map<ServerProvider["driver"], SidebarProviderUsage>();
-  const accounts = collectLimitAccounts(presentations).filter(
-    ({ driver }) => driver === "claudeAgent" || driver === "codex" || driver === "antigravity",
+  const accounts = collectLimitAccounts(presentations).filter(({ driver }) =>
+    isTrackedDriver(driver),
   );
 
   for (const pool of collectLimitPools(accounts, now)) {
-    const [primary, ...secondary] = displayLimitWindows(pool)
-      .toSorted(
-        (left, right) =>
-          WINDOW_PRIORITY[left.kind] - WINDOW_PRIORITY[right.kind] ||
-          windowCoverageRank(left) - windowCoverageRank(right) ||
-          left.remainingPercent - right.remainingPercent,
-      )
-      .map((window) => summarizeWindow(window, now));
-    if (primary) usage.set(pool.driver, { primary, secondary });
+    const summary = summarizePool(pool, now);
+    if (summary) usage.set(pool.driver, summary);
+  }
+
+  const httpAccounts: LimitAccount[] = [];
+  for (const [environmentId, { serverConfig }] of presentations) {
+    const providerDrivers = new Map(
+      (serverConfig?.providers ?? [])
+        .filter((provider) => provider.enabled && isTrackedDriver(provider.driver))
+        .map((provider) => [provider.instanceId, provider.driver] as const),
+    );
+    for (const source of serverConfig?.usageLimitSources ?? []) {
+      if (source.kind !== "http" || !source.quotaAccounts?.length) continue;
+      for (const account of source.quotaAccounts) {
+        if (!account.providerInstanceId || account.windows.length === 0) continue;
+        const driver = providerDrivers.get(account.providerInstanceId);
+        if (!driver || usage.has(driver)) continue;
+        httpAccounts.push({
+          key: `${environmentId}:${source.id}:${account.id}`,
+          driver,
+          displayName: account.label,
+          email: undefined,
+          plan: undefined,
+          accentColor: undefined,
+          environments: [],
+          sourceLabel: source.label,
+          redeem: null,
+          limits: { checkedAt: source.checkedAt, windows: account.windows },
+        });
+      }
+    }
+  }
+
+  for (const pool of collectLimitPools(httpAccounts, now)) {
+    const summary = summarizePool(pool, now);
+    if (summary && !usage.has(pool.driver)) usage.set(pool.driver, summary);
   }
 
   for (const { serverConfig } of presentations.values()) {
