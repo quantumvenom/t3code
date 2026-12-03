@@ -142,6 +142,73 @@ describe("sidebar provider usage", () => {
     });
   });
 
+  it("uses an HTTP quota source bound to an enabled provider instance", () => {
+    const upcoming = "2026-10-29T16:00:00.000Z";
+    const environment = {
+      ...presentation([])[1],
+      serverConfig: {
+        providers: [
+          { ...provider(antigravity, []), usageLimits: undefined },
+          provider(codex, [{ ...weekly, usedPercent: 15 }]),
+          { ...provider(claude, []), enabled: false, usageLimits: undefined },
+        ],
+        usageLimitSources: [
+          {
+            id: UsageLimitSourceId.make("local-http"),
+            kind: "http" as const,
+            label: "Local Quota",
+            checkedAt,
+            accounts: [],
+            quotaAccounts: [
+              {
+                id: "antigravity",
+                label: "Antigravity (Pro)",
+                providerInstanceId: ProviderInstanceId.make("antigravity"),
+                windows: [
+                  { ...session, usedPercent: 55 },
+                  { ...weekly, usedPercent: 22, resetsAt: upcoming },
+                ],
+              },
+              {
+                id: "codex-http",
+                label: "Codex HTTP",
+                providerInstanceId: ProviderInstanceId.make("codex"),
+                windows: [{ ...weekly, usedPercent: 99 }],
+              },
+              {
+                id: "claude-disabled",
+                label: "Disabled Claude",
+                providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+                windows: [{ ...weekly, usedPercent: 50 }],
+              },
+            ],
+          },
+        ],
+      },
+    };
+    const presentations: LimitPresentations = new Map([[EnvironmentId.make("Desk"), environment]]);
+    const result = collectSidebarProviderUsage(presentations, now);
+
+    expect(result.get(antigravity)?.primary).toEqual({
+      label: "Weekly",
+      kind: "weekly",
+      remainingPercent: 78,
+      nextResetAtMs: Date.parse(upcoming),
+    });
+    expect(result.get(antigravity)?.secondary).toEqual([
+      {
+        label: "Session",
+        kind: "session",
+        remainingPercent: 45,
+        nextResetAtMs: null,
+      },
+    ]);
+    // Native limits take precedence over HTTP quota sources for the same driver.
+    expect(result.get(codex)?.primary?.remainingPercent).toBe(85);
+    // Disabled providers do not pick up HTTP quota sources.
+    expect(result.get(claude)).toBeUndefined();
+  });
+
   it("handles missing and unavailable reports while keeping the external usage hint", () => {
     const usage = collectSidebarProviderUsage(
       new Map([
