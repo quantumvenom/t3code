@@ -1,6 +1,15 @@
 import "~/index.css";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { EnvironmentId, ThreadId, type TraceReviewSave } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  MessageId,
+  NodeId,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+  type TraceReviewSave,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import { useComposerDraftStore, composerTargetKey } from "../../composerDraftStore";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { expect, it, vi } from "vite-plus/test";
@@ -20,6 +29,7 @@ const state = vi.hoisted(() => ({
   conflict: false,
   mixedTimeline: false,
   extraCard: false,
+  nativeFixture: false,
   writes: [] as TraceReviewSave[],
 }));
 vi.mock("../serverGates", () => ({
@@ -29,13 +39,100 @@ vi.mock("../serverGates", () => ({
     promptModifiersEnabled: true,
   }),
 }));
+vi.mock("../../state/server", async () => {
+  const { Atom } = await import("effect/reactivity");
+  const { presetProviders } =
+    await import("@t3tools/shared/extensions/prompt-modifiers/fixtures.testkit");
+  return {
+    serverEnvironment: { providersValueAtom: () => Atom.make(presetProviders) },
+    themeServerEnvironmentThemesAtom: Atom.make([]),
+  };
+});
 vi.mock("../../state/threads", async () => {
   const { Atom, AsyncResult } = await import("effect/reactivity");
   const Option = await import("effect/Option");
   const family = Atom.make(AsyncResult.success({ threads: [], snapshotSequence: 0 }));
   return {
     environmentThreadShells: { threadShellAtom: () => Atom.make(null) },
-    useEnvironmentThread: () => ({ data: Option.none(), status: "live" }),
+    useEnvironmentThread: () => {
+      if (!state.nativeFixture) return { data: Option.none(), status: "live" };
+      const threadId = ThreadId.make("parent");
+      const runId = RunId.make("run:thread:thread%3Aproject%3Aabc:ordinal:1");
+      const userMessageId = MessageId.make("user-1");
+      const started = DateTime.makeUnsafe("2026-12-11T16:16:13.800Z");
+      const completed = DateTime.makeUnsafe("2026-12-11T16:16:43.817Z");
+      return {
+        status: "live",
+        data: Option.some({
+          thread: {
+            id: threadId,
+            title: "Orchestrator thread",
+            lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("codex"),
+              model: "gpt-6.2-astra",
+              options: [{ id: "reasoningEffort", value: "xhigh" }],
+            },
+          },
+          runs: [
+            {
+              id: runId,
+              ordinal: 1,
+              userMessageId,
+              modelSelection: {
+                instanceId: ProviderInstanceId.make("codex"),
+                model: "gpt-6.1-sol",
+                options: [{ id: "reasoningEffort", value: "xhigh" }],
+              },
+              status: "completed",
+              requestedAt: started,
+              startedAt: started,
+              completedAt: completed,
+            },
+          ],
+          messages: [
+            {
+              id: userMessageId,
+              runId,
+              role: "user",
+              text: "Create a quick multiple-choice quiz",
+            },
+            {
+              id: MessageId.make("assistant-1"),
+              runId,
+              role: "assistant",
+              text: "Done.",
+            },
+          ],
+          subagents: [
+            {
+              id: NodeId.make("rev-1"),
+              threadId,
+              runId,
+              parentNodeId: NodeId.make("root"),
+              origin: "app_owned",
+              model: "gpt-6.2-astra",
+              modelSelection: {
+                instanceId: ProviderInstanceId.make("codex"),
+                model: "gpt-6.2-astra",
+                options: [{ id: "reasoningEffort", value: "xhigh" }],
+              },
+              executedModel: undefined,
+              childThreadId: ThreadId.make("child-rev"),
+              title: "Reviewer verify quiz answers",
+              prompt: "Verify quiz answers",
+              result: "Verified.",
+              promptOmitted: false,
+              resultOmitted: false,
+              status: "completed",
+              startedAt: started,
+              completedAt: completed,
+              updatedAt: completed,
+            },
+          ],
+        }),
+      };
+    },
     threadFamilies: { familyAtom: () => family },
   };
 });
@@ -206,6 +303,7 @@ function setup() {
     conflict: false,
     mixedTimeline: false,
     extraCard: false,
+    nativeFixture: false,
     writes: [],
   });
   useComposerDraftStore.getState().setPrompt(ref, "");
@@ -540,4 +638,19 @@ it("shows an explicit empty-state prompt on an unsent draft without reading work
   await using screen = await render(<TracesSurface threadRef={draftRef} />);
   await expect.element(screen.getByText("Open a thread to display traces.")).toBeVisible();
   expect(state.workingReads).toBe(0);
+});
+
+it("renders human-readable run prompts, friendly dates, model names with icons, and reviewer tags", async () => {
+  setup();
+  state.nativeFixture = true;
+  await using screen = await render(<TracesSurface threadRef={ref} />);
+  await expect.element(screen.getByText("Create a quick multiple-choice quiz")).toBeVisible();
+  await expect.element(screen.getByText("Reviewer verify quiz answers")).toBeVisible();
+  await expect.element(screen.getByText("reviewer", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("T3 managed", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Friday, December 11th, 2026").first()).toBeVisible();
+  expect(screen.container.textContent).not.toContain("run:thread:");
+  expect(screen.container.textContent).not.toContain("Not reported");
+  expect(screen.container.textContent).not.toContain("app_owned");
+  expect(screen.container.textContent).toContain("xHigh");
 });

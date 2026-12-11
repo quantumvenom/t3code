@@ -25198,5 +25198,14 @@
   "1c8cf147ce3a6d41": "W polu wiadomości jest niewysłany szkic. Wybierz sposób dodania tego polecenia.",
   "1bbc8fa07f8aa484": "Dołącz do szkicu",
   "80b7841d3d76e4d2": "Zastąp szkic",
-  "f21a2e24f146c0e4": "Otwórz wątek, aby wyświetlić ślady."
+  "f21a2e24f146c0e4": "Otwórz wątek, aby wyświetlić ślady.",
+  "935dbc2ff53fb3b3": "Kliknij, aby edytować lub wyświetlić podgląd instrukcji",
+  "b3259219594826c5": "Brak skonfigurowanych",
+  "970b6d4dd1d2b730": "Zarządzane przez T3",
+  "9cde00748a68c9d8": "Natywne dla dostawcy",
+  "766435a71aff2ead": "Delegowane i zarządzane przez orkiestrator T3 Code",
+  "19b5d94a256234ce": "Uruchomione wewnętrznie przez dostawcę modelu",
+  "87f5969b08c3c690": "Bezpośredni wątek lub tura w tej rozmowie",
+  "23e0bf9ccdb21980": ["Uruchomienie #", ["ordinal"]],
+  "79b0864aa8274031": "Uruchomienie"
 }

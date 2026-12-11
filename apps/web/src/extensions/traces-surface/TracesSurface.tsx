@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import type {
   ScopedThreadRef,
+  ServerProvider,
   TracePage,
   TraceSource,
   TraceReviewState,
@@ -13,6 +14,7 @@ import { useState, useEffect, lazy, Suspense } from "react";
 import { useForkExtensionGates } from "../serverGates";
 import { Button } from "../../components/ui/button";
 import { Badge } from "../../components/ui/badge";
+import { SharedTooltipTrigger } from "../../components/ui/shared-tooltip";
 import {
   Select,
   SelectTrigger,
@@ -20,10 +22,12 @@ import {
   SelectPopup,
   SelectItem,
 } from "../../components/ui/select";
+import { serverEnvironment } from "../../state/server";
 import { environmentThreadShells, threadFamilies, useEnvironmentThread } from "../../state/threads";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { tracesSurfaceEnabled } from "../forkExtensions";
+import { ModelDisplay, formatExactTimestamp, formatHumanDate } from "../modelDisplay";
 import { nativeTraces, type NativeTraceRow } from "./nativeTraces";
 import {
   capabilitiesQuery,
@@ -55,12 +59,63 @@ function ReadState({ failed }: { failed: boolean }) {
   );
 }
 
+function TimestampLabel({ iso }: { iso: string }) {
+  const human = formatHumanDate(iso);
+  const exact = formatExactTimestamp(iso);
+  return (
+    <SharedTooltipTrigger
+      side="top"
+      render={
+        <span
+          tabIndex={0}
+          className="cursor-default underline decoration-dotted decoration-muted-foreground/50 underline-offset-2"
+        />
+      }
+      label={
+        <div className="flex flex-col gap-0.5 tabular-nums">
+          <span>{exact}</span>
+          <span className="font-mono text-3xs opacity-75">{iso}</span>
+        </div>
+      }
+    >
+      {human}
+    </SharedTooltipTrigger>
+  );
+}
+
+function OriginBadge({ origin }: { origin: NativeTraceRow["origin"] }) {
+  const gt = useGT();
+  const label =
+    origin === "app_owned"
+      ? gt`T3 managed`
+      : origin === "provider_native"
+        ? gt`Provider native`
+        : gt`Native`;
+  const detail =
+    origin === "app_owned"
+      ? gt`Delegated and managed by T3 Code's orchestrator`
+      : origin === "provider_native"
+        ? gt`Spawned internally by the model provider`
+        : gt`Direct thread or turn in this conversation`;
+  return (
+    <SharedTooltipTrigger
+      side="top"
+      render={<span tabIndex={0} className="inline-flex cursor-default" />}
+      label={detail}
+    >
+      <Badge variant="outline">{label}</Badge>
+    </SharedTooltipTrigger>
+  );
+}
+
 function NativeTracesView({
   rows,
+  providers,
   connected,
   onOpen,
 }: {
   rows: ReadonlyArray<NativeTraceRow>;
+  providers: ReadonlyArray<ServerProvider>;
   connected: boolean;
   onOpen: (row: NativeTraceRow) => void;
 }) {
@@ -81,11 +136,17 @@ function NativeTracesView({
         </p>
       )}
       {rows.map((row) => (
-        <article key={row.id} className="space-y-2 rounded-lg border border-border p-3">
+        <article
+          key={row.id}
+          data-parent-id={row.parentId ?? undefined}
+          className="space-y-2 rounded-lg border border-border p-3"
+        >
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
-              <p className="break-words text-sm font-medium">{row.title}</p>
-              <p className="break-all font-mono text-3xs text-muted-foreground">{row.parentId}</p>
+              <p className="break-words text-sm font-medium">
+                {row.title ||
+                  (row.ordinal !== null ? gt`Run #${{ ordinal: row.ordinal }}` : gt`Run`)}
+              </p>
             </div>
             {row.target && (
               <Button
@@ -98,30 +159,52 @@ function NativeTracesView({
               </Button>
             )}
           </div>
-          <div className="flex flex-wrap gap-1">
-            <Badge variant="secondary">{row.kind}</Badge>
-            <Badge variant="outline">{row.origin}</Badge>
+          <div className="flex flex-wrap items-center gap-1">
+            <Badge variant="secondary">{row.roleTag}</Badge>
+            <OriginBadge origin={row.origin} />
             <Badge variant="outline">{row.status}</Badge>
             {row.target?.remote && <Badge variant="secondary">{row.target.label}</Badge>}
           </div>
-          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
+          <dl className="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-1 text-xs">
             <dt className="text-muted-foreground">
               <T>Requested</T>
             </dt>
-            <dd className="break-all">
-              {row.requestedModel ?? <T>Not reported</T>}{" "}
-              {row.options.map(({ id, value }) => `${id}=${value}`).join(" · ")}
+            <dd className="min-w-0">
+              {row.requestedModel ? (
+                <ModelDisplay
+                  model={row.requestedModel}
+                  providerInstanceId={row.providerInstanceId}
+                  driver={row.driver}
+                  options={row.options}
+                  providers={providers}
+                />
+              ) : (
+                <T>Not reported</T>
+              )}
             </dd>
-            <dt className="text-muted-foreground">
-              <T>Executed</T>
-            </dt>
-            <dd>{row.executedModel ?? <T>Not reported</T>}</dd>
+            {row.executedModel && (
+              <>
+                <dt className="text-muted-foreground">
+                  <T>Executed</T>
+                </dt>
+                <dd className="min-w-0">
+                  <ModelDisplay
+                    model={row.executedModel}
+                    providerInstanceId={row.providerInstanceId}
+                    driver={row.driver}
+                    providers={providers}
+                  />
+                </dd>
+              </>
+            )}
             {row.startedAt && (
               <>
                 <dt className="text-muted-foreground">
                   <T>Started</T>
                 </dt>
-                <dd>{row.startedAt}</dd>
+                <dd>
+                  <TimestampLabel iso={row.startedAt} />
+                </dd>
               </>
             )}
             {row.completedAt && (
@@ -129,7 +212,9 @@ function NativeTracesView({
                 <dt className="text-muted-foreground">
                   <T>Completed</T>
                 </dt>
-                <dd>{row.completedAt}</dd>
+                <dd>
+                  <TimestampLabel iso={row.completedAt} />
+                </dd>
               </>
             )}
           </dl>
@@ -161,6 +246,8 @@ function Orchestration({ threadRef }: { threadRef: ScopedThreadRef }) {
   const family = useAtomValue(
     threadFamilies.familyAtom(threadRef.environmentId, threadRef.threadId),
   );
+  const providers =
+    useAtomValue(serverEnvironment.providersValueAtom(threadRef.environmentId)) ?? [];
   const projection = Option.getOrNull(state.data);
   const shell = useAtomValue(environmentThreadShells.threadShellAtom(threadRef));
   const rows = nativeTraces({
@@ -169,12 +256,14 @@ function Orchestration({ threadRef }: { threadRef: ScopedThreadRef }) {
     family: AsyncResult.isSuccess(family) ? family.value.threads : [],
     runs: projection?.runs ?? [],
     subagents: projection?.subagents ?? [],
+    messages: projection?.messages ?? [],
     pendingBackgroundTasks: shell?.pendingBackgroundTasks ?? [],
     connected: state.status === "live",
   });
   return (
     <NativeTracesView
       rows={rows}
+      providers={providers}
       connected={state.status === "live"}
       onOpen={(row) => {
         const target = row.target;
@@ -562,7 +651,11 @@ export default function TracesSurface({ threadRef }: { threadRef: ScopedThreadRe
   }
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
-      <div className="flex gap-1 border-b border-border p-2" role="tablist" aria-label={gt`Traces`}>
+      <div
+        className="flex shrink-0 gap-1 border-b border-border p-2"
+        role="tablist"
+        aria-label={gt`Traces`}
+      >
         <Button
           role="tab"
           aria-selected={prong === "native"}

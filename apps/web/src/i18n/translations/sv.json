@@ -23389,5 +23389,14 @@
   "1c8cf147ce3a6d41": "Det finns ett oskickat utkast i skrivfältet. Välj hur den här instruktionen ska läggas in.",
   "1bbc8fa07f8aa484": "Lägg till i utkast",
   "80b7841d3d76e4d2": "Ersätt utkast",
-  "f21a2e24f146c0e4": "Öppna en tråd för att visa spårningar."
+  "f21a2e24f146c0e4": "Öppna en tråd för att visa spårningar.",
+  "935dbc2ff53fb3b3": "Klicka för att redigera eller förhandsgranska instruktioner",
+  "b3259219594826c5": "Inga konfigurerade",
+  "970b6d4dd1d2b730": "T3-hanterad",
+  "9cde00748a68c9d8": "Leverantörsinbyggd",
+  "766435a71aff2ead": "Delegerad och hanterad av T3 Codes orkestrator",
+  "19b5d94a256234ce": "Startad internt av modellleverantören",
+  "87f5969b08c3c690": "Direkt tråd eller tur i denna konversation",
+  "23e0bf9ccdb21980": ["Körning #", ["ordinal"]],
+  "79b0864aa8274031": "Körning"
 }

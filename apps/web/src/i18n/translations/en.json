@@ -23248,5 +23248,14 @@
   "1c8cf147ce3a6d41": "The composer has an unsent draft. Choose how to stage this prompt.",
   "1bbc8fa07f8aa484": "Append to draft",
   "80b7841d3d76e4d2": "Replace draft",
-  "f21a2e24f146c0e4": "Open a thread to display traces."
+  "f21a2e24f146c0e4": "Open a thread to display traces.",
+  "935dbc2ff53fb3b3": "Click to edit or preview instructions",
+  "b3259219594826c5": "None configured",
+  "970b6d4dd1d2b730": "T3 managed",
+  "9cde00748a68c9d8": "Provider native",
+  "766435a71aff2ead": "Delegated and managed by T3 Code's orchestrator",
+  "19b5d94a256234ce": "Spawned internally by the model provider",
+  "87f5969b08c3c690": "Direct thread or turn in this conversation",
+  "23e0bf9ccdb21980": ["Run #", ["ordinal"]],
+  "79b0864aa8274031": "Run"
 }

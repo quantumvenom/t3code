@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vite-plus/test";
-import { EnvironmentId, NodeId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  MessageId,
+  NodeId,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import { formatEffortLabel, formatHumanDate, resolveModelDisplay } from "../modelDisplay";
 import { nativeTraces } from "./nativeTraces";
 
 const threadId = ThreadId.make("parent");
@@ -181,5 +189,70 @@ describe("native orchestration projection", () => {
     });
     expect(pending.find((row) => row.id === "task:background")?.parentId).toBe("task:nested");
     expect(pending.find((row) => row.id === "task:nested-task")?.parentId).toBe("task:background");
+  });
+
+  it("uses the user prompt for run titles, labels reviewers distinctly, and formats dates and models cleanly", () => {
+    const userMessageId = MessageId.make("msg-user-1");
+    const runId = RunId.make("run:thread:thread%3Aproject%3Aabc:ordinal:1");
+    const rows = nativeTraces({
+      ...input(),
+      runs: [
+        {
+          id: runId,
+          ordinal: 1,
+          userMessageId,
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+            model: "claude-haiku-5-5",
+            options: [],
+          },
+          status: "completed",
+          requestedAt: date,
+          startedAt: date,
+          completedAt: date,
+        },
+      ],
+      messages: [
+        {
+          id: userMessageId,
+          runId,
+          role: "user",
+          text: "  Build a quick multiple-choice quiz\nand verify the answers  ",
+        },
+        {
+          id: MessageId.make("msg-assistant-1"),
+          runId,
+          role: "assistant",
+          text: "Quiz created and verified.",
+        },
+      ],
+      subagents: [
+        { ...agent(), id: NodeId.make("worker-1"), runId, title: "Worker quick MC quiz" },
+        { ...agent(), id: NodeId.make("reviewer-1"), runId, title: "Reviewer verify quiz answers" },
+      ],
+    });
+    const runRow = rows.find((row) => row.id === `run:${runId}`);
+    expect(runRow).toMatchObject({
+      title: "Build a quick multiple-choice quiz and verify the answers",
+      roleTag: "run",
+      prompt: "Build a quick multiple-choice quiz\nand verify the answers",
+      result: "Quiz created and verified.",
+    });
+    expect(rows.find((row) => row.id === "task:worker-1")?.roleTag).toBe("subagent");
+    expect(rows.find((row) => row.id === "task:reviewer-1")?.roleTag).toBe("reviewer");
+    expect(formatHumanDate("2026-12-11T16:16:13.800Z")).toBe("Friday, December 11th, 2026");
+    expect(formatEffortLabel("xhigh")).toBe("xHigh");
+    expect(
+      resolveModelDisplay(
+        {
+          model: "gpt-6.2-astra",
+          options: [{ id: "reasoningEffort", value: "xhigh" }],
+        },
+        [],
+      ),
+    ).toMatchObject({
+      effortLabel: "xHigh",
+      driverKind: "codex",
+    });
   });
 });

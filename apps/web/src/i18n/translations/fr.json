@@ -23655,5 +23655,14 @@
   "1c8cf147ce3a6d41": "La zone de rédaction contient un brouillon non envoyé. Choisissez comment y insérer cette consigne.",
   "1bbc8fa07f8aa484": "Ajouter au brouillon",
   "80b7841d3d76e4d2": "Remplacer le brouillon",
-  "f21a2e24f146c0e4": "Ouvrez un fil pour afficher les traces."
+  "f21a2e24f146c0e4": "Ouvrez un fil pour afficher les traces.",
+  "935dbc2ff53fb3b3": "Cliquez pour modifier ou prévisualiser les instructions",
+  "b3259219594826c5": "Aucune configurée",
+  "970b6d4dd1d2b730": "Géré par T3",
+  "9cde00748a68c9d8": "Natif du fournisseur",
+  "766435a71aff2ead": "Délégué et géré par l'orchestrateur T3 Code",
+  "19b5d94a256234ce": "Lancé en interne par le fournisseur du modèle",
+  "87f5969b08c3c690": "Fil ou tour direct dans cette conversation",
+  "23e0bf9ccdb21980": ["Exécution #", ["ordinal"]],
+  "79b0864aa8274031": "Exécution"
 }

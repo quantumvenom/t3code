@@ -23556,5 +23556,14 @@
   "1c8cf147ce3a6d41": "O editor contém um rascunho não enviado. Escolha como inserir estas instruções.",
   "1bbc8fa07f8aa484": "Adicionar ao rascunho",
   "80b7841d3d76e4d2": "Substituir rascunho",
-  "f21a2e24f146c0e4": "Abra um tópico para exibir os rastreamentos."
+  "f21a2e24f146c0e4": "Abra um tópico para exibir os rastreamentos.",
+  "935dbc2ff53fb3b3": "Clique para editar ou visualizar as instruções",
+  "b3259219594826c5": "Nenhuma configurada",
+  "970b6d4dd1d2b730": "Gerenciado pelo T3",
+  "9cde00748a68c9d8": "Nativo do provedor",
+  "766435a71aff2ead": "Delegado e gerenciado pelo orquestrador do T3 Code",
+  "19b5d94a256234ce": "Iniciado internamente pelo provedor do modelo",
+  "87f5969b08c3c690": "Thread ou turno direto nesta conversa",
+  "23e0bf9ccdb21980": ["Execução #", ["ordinal"]],
+  "79b0864aa8274031": "Execução"
 }

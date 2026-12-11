@@ -63,6 +63,15 @@ const remediationCatalogKeys = [
   "1bbc8fa07f8aa484",
   "80b7841d3d76e4d2",
   "f21a2e24f146c0e4",
+  "935dbc2ff53fb3b3",
+  "b3259219594826c5",
+  "970b6d4dd1d2b730",
+  "9cde00748a68c9d8",
+  "766435a71aff2ead",
+  "19b5d94a256234ce",
+  "87f5969b08c3c690",
+  "23e0bf9ccdb21980",
+  "79b0864aa8274031",
 ];
 const sourceAt = (snapshot: (typeof snapshots)[number], path: string) =>
   snapshot === "working"
