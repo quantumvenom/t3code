@@ -218,7 +218,7 @@ export const forkSeamHooks: Readonly<Record<string, ReadonlyArray<ForkSeamHook>>
       file: "apps/web/src/components/ChatView.tsx",
       before: "    commands: {\n      ...terminalShortcuts,",
       after:
-        '    commands: {\n      ...(forkExtensionGates.tracesSurfaceEnabled && isServerThread && activeThreadRef\n        ? { "traces.open": () => openTraces(activeThreadRef) }\n        : {}),\n      ...terminalShortcuts,',
+        '    commands: {\n      ...(forkExtensionGates.tracesSurfaceEnabled && activeThreadRef\n        ? { "traces.open": () => openTraces(activeThreadRef) }\n        : {}),\n      ...terminalShortcuts,',
       count: 1,
     },
     {
@@ -234,7 +234,7 @@ export const forkSeamHooks: Readonly<Record<string, ReadonlyArray<ForkSeamHook>>
       before:
         "          onAddTerminal={addTerminalSurfaceStable}\n          onAddDiff={addDiffSurfaceStable}",
       after:
-        "          onAddTerminal={addTerminalSurfaceStable}\n          onAddTraces={\n            forkExtensionGates.tracesSurfaceEnabled && isServerThread\n              ? () => openTraces(activeThreadRef)\n              : undefined\n          }\n          onAddDiff={addDiffSurfaceStable}",
+        "          onAddTerminal={addTerminalSurfaceStable}\n          onAddTraces={\n            forkExtensionGates.tracesSurfaceEnabled && activeThreadRef\n              ? () => openTraces(activeThreadRef)\n              : undefined\n          }\n          onAddDiff={addDiffSurfaceStable}",
       count: 1,
     },
   ],

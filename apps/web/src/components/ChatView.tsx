@@ -3267,7 +3267,7 @@ export default function ChatView(props: ChatViewProps) {
       focusComposerStable();
     },
     commands: {
-      ...(forkExtensionGates.tracesSurfaceEnabled && isServerThread && activeThreadRef
+      ...(forkExtensionGates.tracesSurfaceEnabled && activeThreadRef
         ? { "traces.open": () => openTraces(activeThreadRef) }
         : {}),
       ...terminalShortcuts,
@@ -4767,7 +4767,7 @@ export default function ChatView(props: ChatViewProps) {
           onDuplicateBrowser={duplicateBrowserSurfaceStable}
           onAddTerminal={addTerminalSurfaceStable}
           onAddTraces={
-            forkExtensionGates.tracesSurfaceEnabled && isServerThread
+            forkExtensionGates.tracesSurfaceEnabled && activeThreadRef
               ? () => openTraces(activeThreadRef)
               : undefined
           }

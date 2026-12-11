@@ -21,6 +21,7 @@ import {
   SelectItem,
 } from "../../components/ui/select";
 import { environmentThreadShells, threadFamilies, useEnvironmentThread } from "../../state/threads";
+import { useComposerDraftStore } from "../../composerDraftStore";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { tracesSurfaceEnabled } from "../forkExtensions";
 import { nativeTraces, type NativeTraceRow } from "./nativeTraces";
@@ -543,12 +544,22 @@ export default function TracesSurface({ threadRef }: { threadRef: ScopedThreadRe
   const [prong, setProng] = useState<"native" | "working">("native");
   const [workingView, setWorkingView] = useState<"local" | "prime">("local");
   const gates = useForkExtensionGates(threadRef.environmentId);
+  const isDraft = useComposerDraftStore((state) => state.getDraftSessionByRef(threadRef) !== null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- removes a persisted surface only after an authoritative disable or build cutoff.
   useEffect(() => {
     if ((!tracesSurfaceEnabled || gates.resolved) && !gates.tracesSurfaceEnabled)
       useRightPanelStore.getState().closeSurface(threadRef, "traces");
   }, [gates.resolved, gates.tracesSurfaceEnabled, threadRef]);
   if (!tracesSurfaceEnabled || !gates.tracesSurfaceEnabled) return null;
+  if (isDraft) {
+    return (
+      <div className="flex h-full min-h-0 flex-col items-center justify-center bg-background p-6 text-center">
+        <p className="text-sm text-muted-foreground" role="status">
+          <T>Open a thread to display traces.</T>
+        </p>
+      </div>
+    );
+  }
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
       <div className="flex gap-1 border-b border-border p-2" role="tablist" aria-label={gt`Traces`}>

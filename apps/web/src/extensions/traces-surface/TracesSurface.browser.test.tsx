@@ -512,3 +512,32 @@ it("retains a mounted cold Traces tab until an authoritative response and render
   );
   state.enabled = true;
 });
+
+it("shows an explicit empty-state prompt on an unsent draft without reading working traces", async () => {
+  setup();
+  const draftId = "draft-traces-empty" as never;
+  const draftRef = {
+    environmentId: EnvironmentId.make("local"),
+    threadId: ThreadId.make("draft-thread-id"),
+  };
+  useComposerDraftStore.setState((prev) => ({
+    ...prev,
+    draftThreadsByThreadKey: {
+      ...prev.draftThreadsByThreadKey,
+      [draftId]: {
+        environmentId: draftRef.environmentId,
+        threadId: draftRef.threadId,
+        projectId: "proj-1" as never,
+        createdAt: "2026-12-11T00:00:00.000Z",
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        envMode: "local",
+      },
+    },
+  }));
+  await using screen = await render(<TracesSurface threadRef={draftRef} />);
+  await expect.element(screen.getByText("Open a thread to display traces.")).toBeVisible();
+  expect(state.workingReads).toBe(0);
+});
