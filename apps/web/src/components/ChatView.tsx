@@ -1,3 +1,5 @@
+import { openTraces } from "~/extensions/traces-surface";
+import { useForkExtensionGates } from "~/extensions/serverGates";
 import { m } from "../i18n/messages";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useGT, useMessages, plural, part as gtPart } from "gt-react";
@@ -3248,6 +3250,7 @@ export default function ChatView(props: ChatViewProps) {
     if (activeRightPanelSurface) closeRightPanelSurface(activeRightPanelSurface);
   });
 
+  const forkExtensionGates = useForkExtensionGates(activeThreadRef?.environmentId ?? null);
   useChatShortcuts({
     enabled: activeThreadId !== null && !backgroundThread,
     embedded,
@@ -3263,6 +3266,9 @@ export default function ChatView(props: ChatViewProps) {
       focusComposerStable();
     },
     commands: {
+      ...(forkExtensionGates.tracesSurfaceEnabled && isServerThread && activeThreadRef
+        ? { "traces.open": () => openTraces(activeThreadRef) }
+        : {}),
       ...terminalShortcuts,
       ...rightPanelShortcuts,
       ...threadLifecycleShortcuts,
@@ -4758,6 +4764,11 @@ export default function ChatView(props: ChatViewProps) {
           onAddBrowserInProfile={createBrowserSurfaceStable}
           onDuplicateBrowser={duplicateBrowserSurfaceStable}
           onAddTerminal={addTerminalSurfaceStable}
+          onAddTraces={
+            forkExtensionGates.tracesSurfaceEnabled && isServerThread
+              ? () => openTraces(activeThreadRef)
+              : undefined
+          }
           onAddDiff={addDiffSurfaceStable}
           onAddFiles={addFilesSurfaceStable}
           onAddPullRequest={addPullRequestSurfaceStable}

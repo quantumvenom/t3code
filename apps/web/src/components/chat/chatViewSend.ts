@@ -1,3 +1,5 @@
+import { applyPreset } from "@t3tools/shared/extensions/prompt-modifiers/applyPreset";
+import type { RunPreset } from "@t3tools/shared/extensions/prompt-modifiers/presetSchema";
 import {
   CommandId,
   type EnvironmentId,
@@ -448,6 +450,7 @@ export function resolveMultipleModelTargets(input: {
   readonly selections: ReadonlyArray<ModelSelection>;
   readonly providerInstanceEntries: ReadonlyArray<ProviderInstanceEntry>;
   readonly messageText: string;
+  readonly preset?: RunPreset | null | undefined;
 }): Array<MultipleModelTarget | { readonly error: string }> {
   const { messageText } = input;
   return input.selections.map((selection) => {
@@ -477,7 +480,10 @@ export function resolveMultipleModelTargets(input: {
         model: selection.model,
         models: provider.models,
         effort: providerState.promptEffort,
-        text: messageText || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
+        text: applyPreset(input.preset, {
+          kind: "provider",
+          text: messageText || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
+        }).text,
       }),
     };
   });

@@ -10,6 +10,8 @@ import { createJSONStorage, persist } from "zustand/middleware";
 
 import { useClosedViewStore } from "./closedViewStore";
 import { m } from "./i18n/messages";
+import { tracesSurfaceEnabled } from "./extensions/forkExtensions";
+import type { TracesSurfaceTab } from "./extensions/traces-surface";
 import { resolveStorage } from "./lib/storage";
 import type { LinkedThreadTarget } from "@t3tools/client-runtime/linked-thread";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
@@ -22,6 +24,7 @@ import type { ThreadPanelPresentation } from "./rightPanelLayout";
 import type { ChatFileAttachment } from "./types";
 
 const RIGHT_PANEL_KINDS = [
+  "traces",
   "diff",
   "files",
   "file",
@@ -50,6 +53,7 @@ export interface DeviceTabTarget {
 }
 
 export type RightPanelSurface =
+  | TracesSurfaceTab
   | { id: `browser:${string}`; kind: "preview"; resourceId: string }
   | { id: "browser:new"; kind: "preview"; resourceId: null }
   | { id: "device" | `device:${string}`; kind: "device"; target?: DeviceTabTarget; title?: string }
@@ -343,6 +347,8 @@ const singletonSurface = (
   >,
 ): RightPanelSurface => {
   switch (kind) {
+    case "traces":
+      return { id: "traces", kind };
     case "diff":
       return { id: "diff", kind };
     case "files":
@@ -756,6 +762,8 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                 ? validThreadState.surfaces.flatMap<RightPanelSurface>((surface) => {
                     if (!surface || typeof surface !== "object") return [];
                     const kind = (surface as { kind?: string }).kind;
+                    if (kind === "traces")
+                      return tracesSurfaceEnabled ? [{ id: "traces", kind: "traces" }] : [];
                     if (kind === "thread" || kind === "side-chat") {
                       const decoded = decodeThreadSurface(surface);
                       return decoded === null ? [] : [decoded];

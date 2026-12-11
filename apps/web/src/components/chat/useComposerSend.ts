@@ -1,4 +1,6 @@
 import * as Equal from "effect/Equal";
+import { applyPreset } from "@t3tools/shared/extensions/prompt-modifiers/applyPreset";
+import { snapshotPresetForSend, presetSendError } from "~/extensions/prompt-modifiers/presetStore";
 import { msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
@@ -1166,13 +1168,28 @@ export function useComposerSend(input: ComposerSendInput) {
       composerAttachmentsSnapshot.map((attachment) => attachment.id),
     );
     const messageIdForSend = newMessageId();
+    sendInFlightRef.current = true;
+    const runPresetSnapshot = await snapshotPresetForSend(
+      environmentId,
+      composerDraftTarget,
+      messageTextForSend,
+    ).finally(() => {
+      sendInFlightRef.current = false;
+    });
+    if (runPresetSnapshot.error) {
+      setThreadError(threadIdForSend, presetSendError(runPresetSnapshot.error));
+      return;
+    }
     const messageCreatedAt = new Date().toISOString();
     const outgoingMessageText = formatOutgoingPrompt({
       provider: ctxSelectedProvider,
       model: ctxSelectedModel,
       models: ctxSelectedProviderModels,
       effort: ctxSelectedPromptEffort,
-      text: messageTextForSend || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
+      text: applyPreset(runPresetSnapshot.preset, {
+        kind: "provider",
+        text: messageTextForSend || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
+      }).text,
     });
     if (
       isCurrentRouteThread() &&
@@ -1189,6 +1206,7 @@ export function useComposerSend(input: ComposerSendInput) {
       selections: multipleModelSelections ?? [],
       providerInstanceEntries,
       messageText: messageTextForSend,
+      preset: runPresetSnapshot.preset,
     })) {
       if ("error" in resolved) {
         setThreadError(threadIdForSend, resolved.error);

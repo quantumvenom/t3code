@@ -1,0 +1,155 @@
+// @effect-diagnostics nodeBuiltinImport:off - inspects the real Git diff and owned source files.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import { describe, expect, it } from "vite-plus/test";
+import { forkSeamManifest } from "@t3tools/shared/extensions/forkSeamManifest";
+import { resolveForkExtensions } from "@t3tools/shared/extensions/forkExtensions";
+import { forkSeamHooks } from "@t3tools/shared/extensions/forkSeamHooks";
+import { transformSync } from "oxc-transform-react";
+
+function syntax(source: string) {
+  return source.replace(/\s+/g, "").replace(/,([}\])])/g, "$1");
+}
+function removeHook(source: string, before: string, after: string) {
+  for (let occurrence = 0; occurrence < 16; occurrence++) {
+    const positions: number[] = [];
+    for (let index = 0; index < source.length; index++) {
+      const character = source[index]!;
+      if (/\s/.test(character)) continue;
+      if (character === "," && /^[\s]*[}\])]/.test(source.slice(index + 1))) continue;
+      positions.push(index);
+    }
+    const compact = positions.map((index) => source[index]).join("");
+    const wanted = syntax(after.replace(/,\s*$/, ""));
+    const start = compact.indexOf(wanted);
+    if (start < 0) return source;
+    let end = positions[start + wanted.length - 1]! + 1;
+    if (after.trimEnd().endsWith(",")) {
+      const comma = /^\s*,/.exec(source.slice(end));
+      if (comma) end += comma[0].length;
+    }
+    source = source.slice(0, positions[start]) + before + source.slice(end);
+  }
+  throw new Error("Ambiguous fork hook");
+}
+
+const root = NodeChildProcess.execFileSync("git", ["rev-parse", "--show-toplevel"], {
+  encoding: "utf8",
+}).trim();
+const git = (...args: string[]) =>
+  NodeChildProcess.execFileSync("git", ["-C", root, ...args], {
+    encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
+  });
+
+describe("fork extension boundaries", () => {
+  it("restores the baseline exactly after removing declared seam syntax", () => {
+    expect(Object.keys(forkSeamHooks).sort()).toEqual(
+      forkSeamManifest.upstreamSeams.filter((path) => !path.endsWith(".json")).toSorted(),
+    );
+    for (const [path, edits] of Object.entries(forkSeamHooks)) {
+      const original = git("show", `${forkSeamManifest.baselineSha}:${path}`);
+      const baseline = syntax(original);
+      let source = NodeFS.readFileSync(NodePath.resolve(root, path), "utf8");
+      for (const [before, after] of edits) source = removeHook(source, before, after);
+      const candidate = syntax(source);
+      const mismatch = [...candidate].findIndex(
+        (character, index) => character !== baseline[index],
+      );
+      expect(
+        candidate === baseline,
+        `Unreviewed syntax next to a declared hook: ${path}; ${candidate.slice(mismatch, mismatch + 100)} != ${baseline.slice(mismatch, mismatch + 100)}`,
+      ).toBe(true);
+      const options = { reactCompiler: false, jsx: "preserve" as const };
+      const restored = transformSync(path, source, options);
+      expect(restored.errors, path).toEqual([]);
+      expect(restored.code === transformSync(path, original, options).code, path).toBe(true);
+    }
+    const path = "packages/shared/package.json";
+    const baseline = JSON.parse(git("show", `${forkSeamManifest.baselineSha}:${path}`));
+    const candidate = JSON.parse(NodeFS.readFileSync(NodePath.resolve(root, path), "utf8"));
+    delete candidate.exports["./extensions/*"];
+    expect(candidate).toEqual(baseline);
+    expect(git("diff", "--name-only", "--diff-filter=D", forkSeamManifest.baselineSha).trim()).toBe(
+      "",
+    );
+  });
+  it("admits only owned additions and declared upstream seams, including unstaged and untracked files", () => {
+    const { baselineSha, ownedPrefixes, upstreamSeams, generatedCatalogs } = forkSeamManifest;
+    const paths = new Set(
+      [
+        ...git("diff", "--name-only", baselineSha).trim().split("\n"),
+        ...git("ls-files", "--others", "--exclude-standard").trim().split("\n"),
+      ].filter(Boolean),
+    );
+    for (const path of paths) {
+      expect(
+        ownedPrefixes.some((prefix) => path.startsWith(prefix)) ||
+          [...upstreamSeams, ...generatedCatalogs].includes(path),
+        `Undeclared fork seam: ${path}`,
+      ).toBe(true);
+    }
+    for (const path of generatedCatalogs.filter((path) => paths.has(path))) {
+      const before = JSON.parse(git("show", `${baselineSha}:${path}`)) as Record<string, unknown>;
+      const after = JSON.parse(NodeFS.readFileSync(NodePath.resolve(root, path), "utf8")) as Record<
+        string,
+        unknown
+      >;
+      for (const key of Object.keys(before))
+        expect(after[key], `${path}: existing message ${key}`).toEqual(before[key]);
+    }
+  });
+
+  it("keeps extension internals behind declared hosts and credentials on the server", () => {
+    const files = new Set(
+      [
+        ...git(
+          "ls-files",
+          ...forkSeamManifest.ownedPrefixes,
+          ...forkSeamManifest.upstreamSeams,
+        ).split("\n"),
+        ...git("ls-files", "--others", "--exclude-standard").split("\n"),
+      ].filter((path) => /\.[cm]?[jt]sx?$/.test(path)),
+    );
+    for (const path of files) {
+      if (path.includes(".test.") || path.includes(".browser.test.")) continue;
+      const source = NodeFS.readFileSync(NodePath.resolve(root, path), "utf8");
+      if (forkSeamManifest.ownedPrefixes.some((prefix) => path.startsWith(prefix))) {
+        expect(source, path).not.toMatch(/\b(?:__test|testOnly|setForTest|resetForTest)\w*/);
+        if (!path.startsWith("apps/server/")) {
+          expect(source, path).not.toMatch(
+            /(?:process\.env\.PRIME_API_KEY|from ["'](?:node:|prime-traces)|api\.primeintellect\.ai)/,
+          );
+        }
+      } else if (/from ["'][^"']*extensions\//.test(source)) {
+        expect(
+          forkSeamManifest.upstreamSeams.some((seam) => seam === path),
+          `Extension import outside declared host: ${path}`,
+        ).toBe(true);
+      }
+    }
+  });
+
+  it("makes the master switch authoritative while preserving independent feature gates", () => {
+    expect(resolveForkExtensions({})).toEqual({
+      tracesSurfaceEnabled: true,
+      promptModifiersEnabled: true,
+    });
+    expect(
+      resolveForkExtensions({
+        T3_FORK_EXTENSIONS: "off",
+        T3_FORK_TRACES_ENABLED: "on",
+        T3_FORK_PRESETS_ENABLED: "on",
+      }),
+    ).toEqual({ tracesSurfaceEnabled: false, promptModifiersEnabled: false });
+    expect(resolveForkExtensions({ T3_FORK_TRACES_ENABLED: "false" })).toEqual({
+      tracesSurfaceEnabled: false,
+      promptModifiersEnabled: true,
+    });
+    expect(resolveForkExtensions({ T3_FORK_PRESETS_ENABLED: "0" })).toEqual({
+      tracesSurfaceEnabled: true,
+      promptModifiersEnabled: false,
+    });
+  });
+});

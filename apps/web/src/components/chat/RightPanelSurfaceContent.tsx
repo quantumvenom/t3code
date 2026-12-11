@@ -13,6 +13,7 @@ import type {
 } from "@t3tools/contracts";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { lazy, Suspense } from "react";
+import { tracesSurfaceEnabled } from "~/extensions/forkExtensions";
 import { LinkedThreadPane } from "./LinkedThreadPane";
 import SideThreadPane from "./SideThreadPane";
 import { ThreadSubagentsPanel } from "./ThreadSubagentsPanel";
@@ -43,6 +44,7 @@ const PreviewPanel = lazy(() =>
   import("../preview/PreviewPanel").then((module) => ({ default: module.PreviewPanel })),
 );
 const DiffPanel = lazy(() => import("../DiffPanel"));
+const TracesSurface = lazy(() => import("~/extensions/traces-surface/TracesSurface"));
 const DevicePanel = lazy(() =>
   import("../device/DevicePanel").then((module) => ({ default: module.DevicePanel })),
 );
@@ -111,6 +113,12 @@ export function RightPanelSurfaceContent(props: {
   const gt = useGT();
   if (surface === null) return null;
   switch (surface.kind) {
+    case "traces":
+      return tracesSurfaceEnabled && visible ? (
+        <Suspense fallback={null}>
+          <TracesSurface threadRef={threadRef} />
+        </Suspense>
+      ) : null;
     case "preview":
       return (
         <Suspense fallback={null}>
