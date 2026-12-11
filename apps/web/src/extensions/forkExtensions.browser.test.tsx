@@ -196,7 +196,7 @@ it("holds cold persisted Traces until the first authoritative enabled or disable
     localStorage.setItem(
       useRightPanelStore.persist.getOptions().name!,
       JSON.stringify({
-        version: useRightPanelStore.persist.getOptions().version,
+        version,
         state: {
           byThreadKey: {
             [key]: {

@@ -139,8 +139,9 @@ function presetSelectionChanged(
 export function presetSelectionFailure(
   environmentId: EnvironmentId,
   target: ComposerThreadTarget,
-  pinned: ReturnType<typeof snapshotPreset>,
+  pinned: ReturnType<typeof snapshotPreset> | null,
 ): Extract<AtomCommandResult<never, unknown>, { _tag: "Failure" }> | null {
+  if (pinned === null) return null;
   return presetSelectionChanged(environmentId, target, pinned)
     ? AsyncResult.failure(Cause.die(new Error(presetSendError("stale"))))
     : null;
@@ -148,8 +149,8 @@ export function presetSelectionFailure(
 
 type PresetSendError = "stale" | "unavailable" | "draft_changed" | "capabilities";
 type PresetSendSnapshot =
-  | { preset: RunPreset | null; error?: undefined }
-  | { error: PresetSendError; preset?: undefined };
+  | { preset: RunPreset | null; bypassed?: boolean | undefined; error?: undefined }
+  | { error: PresetSendError; preset?: undefined; bypassed?: undefined };
 export function presetSendError(error: PresetSendError) {
   if (error === "capabilities")
     return m(
@@ -173,7 +174,7 @@ export async function snapshotPresetForSend(
   parentInstanceId?: string,
   pinned = snapshotPreset(environmentId, target),
 ): Promise<PresetSendSnapshot> {
-  if (nativeControl || text.trimStart().startsWith("/")) return { preset: null };
+  if (nativeControl || text.trimStart().startsWith("/")) return { preset: null, bypassed: true };
   const snapshot = pinned;
   if (snapshot.preset === null)
     return presetSelectionChanged(environmentId, target, snapshot) ? { error: "stale" } : snapshot;

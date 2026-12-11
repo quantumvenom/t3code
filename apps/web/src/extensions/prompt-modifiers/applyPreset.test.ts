@@ -56,10 +56,12 @@ describe("run preset send contract", () => {
     });
     expect(await snapshotPresetForSend(environmentId, target, "/compact")).toEqual({
       preset: null,
+      bypassed: true,
     });
     vi.mocked(readForkExtensionGates).mockClear();
     expect(await snapshotPresetForSend(environmentId, target, "Approval feedback", true)).toEqual({
       preset: null,
+      bypassed: true,
     });
     expect(readForkExtensionGates).not.toHaveBeenCalled();
     vi.mocked(readForkExtensionGates).mockResolvedValue(
@@ -123,7 +125,13 @@ describe("run preset send contract", () => {
     expect(applied.nativeOptions).toBe(input.nativeOptions);
     expect(applyPreset(PROCUREMENT_ORCHESTRATOR, applied)).toBe(applied);
     expect(applied.text.match(/\$procurement-ops/g)).toHaveLength(1);
-    expect(applied.text.match(/\$trace-pointers/g)).toHaveLength(1);
+    expect(applied.text.match(/\$trace-pointers/g)).toBeNull();
+    expect(applied.text).toContain("Parent skills: trace-pointers");
+    const plain = applyPreset(PROCUREMENT_ORCHESTRATOR, {
+      kind: "provider",
+      text: "Inspect this quote.",
+    });
+    expect(plain.text).toContain("Parent skills: $procurement-ops $trace-pointers");
     expect(parsePreset({ ...PROCUREMENT_ORCHESTRATOR, skills: ["../../secret"] })).toBeNull();
   });
 
@@ -172,8 +180,8 @@ describe("run preset send contract", () => {
       effortOptionId: "reasoning_effort",
       skills: ["worker-skill"],
     });
-    expect(presetInstructions(validated)).toContain("Worker skills: $worker-skill");
-    expect(presetInstructions(validated)).toContain("Reviewer skills: $reviewer-skill");
+    expect(presetInstructions(validated)).toContain("Worker skills: worker-skill");
+    expect(presetInstructions(validated)).toContain("Reviewer skills: reviewer-skill");
     for (const worker of [
       { ...preset.worker, model: "unknown" },
       { ...preset.worker, effort: "imaginary" },

@@ -22,6 +22,7 @@ import { planClaudeSkillDispatch } from "../../provider/Drivers/ClaudeSkillDispa
 import { compileLivePreset } from "./livePreset.ts";
 import { presetDelegateDefaults } from "./delegateDefaults.ts";
 import { acceptPreset } from "./acceptPreset.ts";
+import { presetWorkspace } from "./presetWorkspace.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as Harness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
@@ -70,8 +71,8 @@ it.effect(
       expect(compiled).toContain(
         '"providerInstanceId":"codex","model":"gpt-6.1-sol","options":[{"id":"reasoning_effort","value":"xhigh"}]',
       );
-      expect(compiled).toContain("Worker skills: $worker-skill");
-      expect(compiled).toContain("Reviewer skills: $reviewer-skill");
+      expect(compiled).toContain("Worker skills: worker-skill");
+      expect(compiled).toContain("Reviewer skills: reviewer-skill");
       const cutoff = yield* acceptPreset(
         command,
         Effect.sync(() => {
@@ -282,22 +283,24 @@ it.effect(
             load,
           )).task,
         ).toBe(mentioned);
-        expect(
-          yield* Effect.flip(
-            presetDelegateDefaults(
-              input,
-              "codex",
-              presetProviders.map((provider) => ({
-                ...provider,
-                models: provider.models.filter((entry) => entry.slug !== model),
-              })),
-              load,
+        for (const candidate of [input, { ...input, target: { options: [] } }]) {
+          expect(
+            yield* Effect.flip(
+              presetDelegateDefaults(
+                candidate,
+                "codex",
+                presetProviders.map((provider) => ({
+                  ...provider,
+                  models: provider.models.filter((entry) => entry.slug !== model),
+                })),
+                load,
+              ),
             ),
-          ),
-        ).toMatchObject({
-          _tag: "OrchestratorMcpFailure",
-          code: "model_unavailable",
-        });
+          ).toMatchObject({
+            _tag: "OrchestratorMcpFailure",
+            code: "model_unavailable",
+          });
+        }
         expect(
           yield* presetDelegateDefaults(input, "codex", presetProviders, () => Effect.undefined),
         ).toBe(input);
@@ -377,10 +380,14 @@ it.effect(
                   sent.push(turn.message.text);
                   const planned = planClaudeSkillDispatch(
                     turn.message.text,
-                    new Map([["explicit-skill", { path: "/fixture/explicit-skill" }]]),
+                    new Map([
+                      ["explicit-skill", { path: "/fixture/explicit-skill" }],
+                      ["procurement-ops", { path: "/fixture/procurement-ops" }],
+                      ["trace-pointers", { path: "/fixture/trace-pointers" }],
+                    ]),
                     turn.inlineContextLength ?? 0,
                   );
-                  expect(planned?.commandText).toContain("/explicit-skill for this.");
+                  expect(planned?.commandText).toMatch(/^\/explicit-skill for this\./);
                   expect(turn.message.text.slice(turn.inlineContextLength ?? 0)).toContain(
                     explicitText,
                   );
@@ -542,5 +549,11 @@ it.effect(
           ),
         ),
       ).toMatchObject({ _tag: "PresetUnavailable" });
+      expect(
+        yield* presetWorkspace(threadId, {
+          projectId: ProjectId.make("preset-project"),
+          worktreePath: "/fixture/workspace",
+        }),
+      ).toBe("/fixture/workspace");
     }),
 );

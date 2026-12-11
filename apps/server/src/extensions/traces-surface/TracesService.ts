@@ -71,11 +71,11 @@ async function loadAnchors(): Promise<ReadonlyArray<ApprovedAnchor>> {
   const anchors: ApprovedAnchor[] = [];
   for (const entry of configuredRoots()) {
     try {
+      if (entry !== entry.trim()) continue;
       safePath(entry);
-      const canonicalPath = await NodeFSP.realpath(entry.trim());
+      const canonicalPath = await NodeFSP.realpath(entry);
       const driveCase = (path: string) => path.replace(/^[a-z]:/i, (drive) => drive.toUpperCase());
-      if (driveCase(entry.trim()) !== driveCase(canonicalPath) || !localPath(canonicalPath))
-        continue;
+      if (driveCase(entry) !== driveCase(canonicalPath) || !localPath(canonicalPath)) continue;
       const info = await NodeFSP.stat(canonicalPath);
       if (info.isDirectory()) anchors.push({ canonicalPath, dev: info.dev, ino: info.ino });
     } catch {

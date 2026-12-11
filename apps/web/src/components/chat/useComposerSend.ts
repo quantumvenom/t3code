@@ -1189,7 +1189,9 @@ export function useComposerSend(input: ComposerSendInput) {
       setThreadError(threadIdForSend, presetSendError(runPresetSnapshot.error));
       return;
     }
-    const validatedPresetAtSend = snapshotPreset(environmentId, composerDraftTarget);
+    const validatedPresetAtSend = runPresetSnapshot.bypassed
+      ? null
+      : snapshotPreset(environmentId, composerDraftTarget);
     const messageCreatedAt = new Date().toISOString();
     const outgoingMessageText = formatOutgoingPrompt({
       provider: ctxSelectedProvider,

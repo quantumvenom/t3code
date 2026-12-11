@@ -33,8 +33,12 @@ export const presetDelegateDefaults = Effect.fn("ForkPresets.delegateDefaults")(
     parentInstanceId,
     cwd,
   );
+  const hasExplicitModelTarget =
+    input.target?.model !== undefined ||
+    input.target?.providerInstanceId !== undefined ||
+    input.target?.driverKind !== undefined;
   if (!preset) {
-    if (input.target !== undefined) return input;
+    if (hasExplicitModelTarget) return input;
     return yield* new OrchestratorMcpFailure({
       code: "model_unavailable",
       message:

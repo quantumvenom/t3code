@@ -8,10 +8,14 @@ export const presetWorkspace = Effect.fn("ForkPresets.workspace")(function* (
   threadId?: ThreadId,
   currentThread?: Pick<OrchestrationV2AppThread, "projectId" | "worktreePath">,
 ) {
-  if (!threadId) return undefined;
-  const projections = yield* Effect.serviceOption(ProjectionStoreV2);
-  if (Option.isNone(projections)) return undefined;
-  const thread = currentThread ?? (yield* projections.value.getThread(threadId).pipe(Effect.orDie));
+  if (currentThread?.worktreePath) return currentThread.worktreePath;
+  if (!threadId && !currentThread) return undefined;
+  let thread = currentThread;
+  if (!thread) {
+    const projections = yield* Effect.serviceOption(ProjectionStoreV2);
+    if (Option.isNone(projections)) return undefined;
+    thread = yield* projections.value.getThread(threadId!).pipe(Effect.orDie);
+  }
   if (thread.worktreePath) return thread.worktreePath;
   const projects = yield* Effect.serviceOption(ProjectStoreV2);
   if (Option.isNone(projects)) return undefined;

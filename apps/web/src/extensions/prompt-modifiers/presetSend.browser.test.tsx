@@ -209,3 +209,64 @@ it.each([200, 404, 405, 501])(
     });
   },
 );
+it("allows native slash commands even with a stale saved preset selection", async () => {
+  const thread = threadWithHistory("signoff-slash-stale", 1);
+  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+  using gates = withGates();
+  await using _app = await mountThread(thread);
+  const target = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  const scope = presetScope(ENVIRONMENT_ID, target);
+  const store = usePresetStore.getState();
+  store.save(ENVIRONMENT_ID, selected);
+  store.select(scope, { ...selected, revision: 99 });
+  await vi.waitFor(() => expect(gates.state.reads).toBeGreaterThan(0));
+  const editor = page.getByTestId("composer-editor");
+  await editor.click();
+  await userEvent.keyboard("/compact keep quotes{Enter}");
+  await vi.waitFor(() =>
+    expect(
+      dispatchedCommands().some(
+        (command) => command.type === "message.dispatch" && command.text === "/compact keep quotes",
+      ),
+    ).toBe(true),
+  );
+  expect(document.body.textContent ?? "").not.toContain("Run preset changed");
+});
+it("does not let an earlier in-flight enabled gate query overwrite a newer Send disable", async () => {
+  const thread = threadWithHistory("signoff-late-gate", 1);
+  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+  const baseFetch = globalThis.fetch;
+  const slowEnabled = Promise.withResolvers<Response>();
+  let callIndex = 0;
+  using _fetch = {
+    [Symbol.dispose]: () => spy.mockRestore(),
+  };
+  const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input), location.href);
+    if (url.pathname === "/api/extensions/traces/gates") {
+      callIndex++;
+      if (callIndex === 1) return slowEnabled.promise;
+      return Response.json({ tracesSurfaceEnabled: true, promptModifiersEnabled: false });
+    }
+    if (url.origin !== location.origin) throw Error("Offline check: blocked non-fixture URL");
+    return baseFetch(input, init);
+  });
+  await using _app = await mountThread(thread);
+  const target = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  const scope = presetScope(ENVIRONMENT_ID, target);
+  const store = usePresetStore.getState();
+  store.save(ENVIRONMENT_ID, selected);
+  store.select(scope, selected);
+  await vi.waitFor(() => expect(callIndex).toBeGreaterThanOrEqual(1));
+  const result = await snapshotPresetForSend(ENVIRONMENT_ID, target, "inspect", false, "codex");
+  expect(result).toEqual({ preset: null });
+  slowEnabled.resolve(Response.json({ tracesSurfaceEnabled: true, promptModifiersEnabled: true }));
+  await slowEnabled.promise;
+  await Promise.resolve();
+  await Promise.resolve();
+  await vi.waitFor(() => {
+    expect(document.querySelector('button[aria-label="Utilities"]')).toBeNull();
+    expect(document.querySelector('button[aria-label="Run Presets"]')).toBeNull();
+    expect(usePresetStore.getState().selections[scope]).toBeUndefined();
+  });
+});

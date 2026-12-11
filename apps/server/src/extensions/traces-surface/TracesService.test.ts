@@ -231,6 +231,10 @@ describe("working trace read boundary", () => {
       expect((yield* service((traces) => traces.resolve(workspace))).sources[0]?.status).toBe(
         "forbidden",
       );
+      vi.stubEnv("T3_FORK_TRACES_ALLOWED_ROOTS", JSON.stringify([`${anchor} `]));
+      expect((yield* service((traces) => traces.resolve(workspace))).sources[0]?.status).toBe(
+        "forbidden",
+      );
       vi.stubEnv("T3_FORK_TRACES_ALLOWED_ROOTS", JSON.stringify([anchor]));
       yield* service((traces) =>
         Effect.gen(function* () {
