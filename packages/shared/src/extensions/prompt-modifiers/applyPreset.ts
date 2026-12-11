@@ -11,6 +11,9 @@ export function presetInstructions(preset: RunPreset, draft = ""): string {
   );
   const hasExplicitSkill = /(^|[^A-Za-z0-9_$-])\$[A-Za-z0-9][A-Za-z0-9_-]*/.test(draft);
   const parentSkill = (skill: string) => (hasExplicitSkill ? skill : `$${skill}`);
+  const instructions = hasExplicitSkill
+    ? preset.instructions.replace(/(^|[^A-Za-z0-9_$-])\$([A-Za-z0-9][A-Za-z0-9_-]*)/g, "$1$2")
+    : preset.instructions;
   return [
     `<!-- t3-run-preset:v1 ${preset.id}@${preset.revision} -->`,
     `Run preset: ${preset.name}. Parent: current native model.`,
@@ -22,7 +25,7 @@ export function presetInstructions(preset: RunPreset, draft = ""): string {
     ...(skills.length ? [`Parent skills: ${skills.map(parentSkill).join(" ")}`] : []),
     `Worker skills: ${(preset.worker.skills ?? []).join(" ") || "none"}`,
     `Reviewer skills: ${(preset.reviewer.skills ?? []).join(" ") || "none"}`,
-    preset.instructions,
+    instructions,
     "<!-- /t3-run-preset -->",
   ]
     .filter(Boolean)

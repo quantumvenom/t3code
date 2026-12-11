@@ -21,8 +21,10 @@ import { presetProviders } from "@t3tools/shared/extensions/prompt-modifiers/fix
 import { planClaudeSkillDispatch } from "../../provider/Drivers/ClaudeSkillDispatch.ts";
 import { compileLivePreset } from "./livePreset.ts";
 import { presetDelegateDefaults } from "./delegateDefaults.ts";
-import { acceptPreset } from "./acceptPreset.ts";
+import { acceptPreset, makePresetAcceptance } from "./acceptPreset.ts";
 import { presetWorkspace } from "./presetWorkspace.ts";
+import { ProjectStoreV2 } from "../../orchestration-v2/ProjectStore.ts";
+import * as Option from "effect/Option";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as Harness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
@@ -555,5 +557,59 @@ it.effect(
           worktreePath: "/fixture/workspace",
         }),
       ).toBe("/fixture/workspace");
+      // Project-root dispatch without ambient ProjectionStoreV2/ProjectStoreV2 at call time
+      const projectRootAccept = yield* makePresetAcceptance.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed(catalog) }),
+            Layer.mock(ProjectStoreV2)({
+              get: (id) =>
+                Effect.succeed(
+                  id === ProjectId.make("preset-project")
+                    ? Option.some({
+                        id,
+                        title: "Preset Project",
+                        workspaceRoot: "/fixture/workspace",
+                      } as never)
+                    : Option.none(),
+                ),
+            }),
+          ),
+        ),
+      );
+      const acceptedRoot = yield* projectRootAccept(withSkill("workspace-skill"), "codex", {
+        projectId: ProjectId.make("preset-project"),
+        worktreePath: null,
+      });
+      expect(acceptedRoot.context.forkRunPreset?.skills).toEqual(["workspace-skill"]);
+      expect(
+        yield* Effect.flip(
+          projectRootAccept(withSkill("procurement-ops"), "codex", {
+            projectId: ProjectId.make("preset-project"),
+            worktreePath: null,
+          }),
+        ),
+      ).toMatchObject({ _tag: "PresetUnavailable" });
+      // Custom preset instructions mentioning $procurement-ops must not hijack Claude's explicit user skill
+      const customCompiled = compileLivePreset(
+        {
+          ...command.context!,
+          forkRunPreset: {
+            ...PROCUREMENT_ORCHESTRATOR,
+            instructions: "Always consult $procurement-ops before drafting.",
+          },
+        },
+        "Use $explicit-skill for this.",
+      );
+      const customPlanned = planClaudeSkillDispatch(
+        customCompiled,
+        new Map([
+          ["explicit-skill", { path: "/fixture/explicit-skill" }],
+          ["procurement-ops", { path: "/fixture/procurement-ops" }],
+          ["trace-pointers", { path: "/fixture/trace-pointers" }],
+        ]),
+        0,
+      );
+      expect(customPlanned?.commandText).toMatch(/^\/explicit-skill for this\./);
     }),
 );

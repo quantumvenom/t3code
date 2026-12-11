@@ -9,7 +9,7 @@ import * as Option from "effect/Option";
 import { validatePresetCapabilities } from "@t3tools/shared/extensions/prompt-modifiers/presetSchema";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { compileLivePreset } from "./livePreset.ts";
-import { presetWorkspace } from "./presetWorkspace.ts";
+import { makePresetWorkspace } from "./presetWorkspace.ts";
 import { forkExtensions } from "../forkExtensions.ts";
 
 type Dispatch = Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>;
@@ -20,6 +20,7 @@ class PresetUnavailable extends Schema.TaggedError<PresetUnavailable>()("PresetU
 }) {}
 export const makePresetAcceptance = Effect.gen(function* () {
   const registry = yield* Effect.serviceOption(ProviderRegistry);
+  const resolveWorkspace = yield* makePresetWorkspace;
   return Effect.fn("ForkPresets.acceptForWorkspace")(function* <T extends PresetMessage>(
     command: T,
     parentInstanceId: string,
@@ -27,7 +28,7 @@ export const makePresetAcceptance = Effect.gen(function* () {
   ) {
     const cwd =
       forkExtensions().promptModifiersEnabled && command.context?.forkRunPreset
-        ? yield* presetWorkspace(command.threadId, currentThread)
+        ? yield* resolveWorkspace(command.threadId, currentThread)
         : undefined;
     return yield* acceptPreset(
       command,
