@@ -12,6 +12,7 @@ import {
   SpeechSynthesisTimingsRequest,
 } from "./readAloud.ts";
 import * as Context from "effect/Context";
+import { tracesHttpApi } from "./extensions/traces-surface/contracts.ts";
 import type * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import * as HttpApi from "effect/http-api/HttpApi";
@@ -1262,6 +1263,7 @@ class EnvironmentWebhooksHttpApi extends HttpApiGroup.make("webhooks")
   .annotate(HttpApi.RedactedNames, { params: ["token"] }) {}
 
 export class EnvironmentHttpApi extends HttpApi.make("environment")
+  .add(tracesHttpApi.middleware(EnvironmentAuthenticatedAuth))
   .add(EnvironmentMetadataHttpApi)
   .add(EnvironmentAuthHttpApi)
   .add(EnvironmentMcpOAuthHttpApi)

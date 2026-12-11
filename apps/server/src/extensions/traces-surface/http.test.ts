@@ -1,0 +1,211 @@
+// @effect-diagnostics nodeBuiltinImport:off - temporary filesystem fixtures at the in-process HTTP boundary.
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
+import * as NodeOS from "node:os";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { it } from "@effect/vitest";
+import { expect, vi } from "vite-plus/test";
+import {
+  AuthSessionId,
+  type AuthEnvironmentScope,
+  EnvironmentAuthenticatedAuth,
+  EnvironmentAuthenticatedPrincipal,
+  EnvironmentHttpApi,
+  ThreadId,
+  TraceResolution,
+  TracePage,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpApi from "effect/http-api/HttpApi";
+import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
+import * as HttpServer from "effect/http/HttpServer";
+import { liveThreadShell } from "../../mcp/McpToolAccess.testkit.ts";
+import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
+import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
+import * as TracesHttp from "./http.ts";
+
+class TracesTestApi extends HttpApi.make("environment").add(EnvironmentHttpApi.groups.forkTraces) {}
+const resolution = Schema.decodeUnknownSync(TraceResolution);
+const tracePage = Schema.decodeUnknownSync(TracePage);
+
+it.effect("fails closed at the HTTP boundary and exposes no card or pointer write path", () =>
+  Effect.gen(function* () {
+    using network = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Network forbidden"));
+    vi.stubEnv("PRIME_API_KEY", "");
+    vi.stubEnv("T3_FORK_EXTENSIONS", "on");
+    vi.stubEnv("T3_FORK_TRACES_ENABLED", "on");
+    vi.stubEnv("T3_FORK_PRESETS_ENABLED", "on");
+    yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+    const root = yield* Effect.acquireRelease(
+      Effect.promise(() => NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "traces-http-"))),
+      (path) => Effect.promise(() => NodeFSP.rm(path, { recursive: true, force: true })),
+    );
+    yield* Effect.promise(() => NodeFSP.mkdir(NodePath.join(root, ".t3")));
+    yield* Effect.promise(() => NodeFSP.mkdir(NodePath.join(root, "data")));
+    const pointer = NodePath.join(root, ".t3/trace-pointers.json");
+    const card = NodePath.join(root, "data/cards.jsonl");
+    const bytes = '{"trace_id":"local","prompt":"Original"}\n';
+    yield* Effect.promise(() => NodeFSP.writeFile(card, bytes));
+    const registry = (path: string) =>
+      JSON.stringify({ version: 1, active: "data", datasets: { data: { root: path } } });
+    yield* Effect.promise(() => NodeFSP.writeFile(pointer, registry("./data")));
+    const threadId = ThreadId.make("known");
+    let workspace = root;
+    let projectExists = true;
+    let scopes = new Set<AuthEnvironmentScope>(["filesystem:read", "orchestration:read"]);
+    const shell = liveThreadShell(threadId);
+    const routes = HttpApiBuilder.layer(TracesTestApi).pipe(
+      Layer.provide(TracesHttp.layer),
+      Layer.provide(
+        Layer.mock(ThreadManagement.ThreadManagementService)({
+          getThreadShell: (id) => Effect.succeed(id === threadId ? shell : null),
+        }),
+      ),
+      Layer.provide(
+        Layer.mock(ProjectStore.ProjectStoreV2)({
+          get: () =>
+            Effect.succeed(
+              projectExists
+                ? Option.some({
+                    projectId: shell.projectId,
+                    title: "Fixture",
+                    hasCustomTitle: false,
+                    workspaceRoot: workspace,
+                    defaultModelSelection: null,
+                    defaultThreadEnvMode: null,
+                    autoPull: false,
+                    faviconPath: null,
+                    projectIcon: null,
+                    scripts: [],
+                    trackedFolders: [],
+                    pinnedAt: null,
+                    archivedAt: null,
+                    createdAt: "2026-12-01T00:00:00Z",
+                    updatedAt: "2026-12-01T00:00:00Z",
+                    deletedAt: null,
+                  })
+                : Option.none(),
+            ),
+        }),
+      ),
+      Layer.provide(
+        Layer.succeed(EnvironmentAuthenticatedAuth, (effect) =>
+          Effect.suspend(() =>
+            effect.pipe(
+              Effect.provideService(EnvironmentAuthenticatedPrincipal, {
+                sessionId: AuthSessionId.make("traces-test"),
+                subject: "test",
+                method: "bearer-access-token",
+                scopes,
+              }),
+            ),
+          ),
+        ),
+      ),
+      Layer.provide(HttpServer.layerServices),
+      Layer.provide(NodeServices.layer),
+    );
+    const { handler, dispose } = HttpRouter.toWebHandler(routes, { disableLogger: true });
+    yield* Effect.addFinalizer(() => Effect.promise(dispose));
+    const call = (path: string, method = "GET", body?: string) =>
+      Effect.promise(() =>
+        handler(
+          new Request(`http://localhost/api/extensions/traces/${path}`, {
+            method,
+            ...(body === undefined
+              ? {}
+              : { body, headers: { "content-type": "application/json" } }),
+          }),
+        ),
+      );
+    const json = (response: Response) => Effect.promise(() => response.json());
+    expect(yield* json(yield* call("capabilities"))).toMatchObject({
+      cardWrite: false,
+      workingRead: true,
+    });
+    const resolved = resolution(
+      yield* json(yield* call("resolve", "POST", '{"threadId":"known"}')),
+    );
+    const source = resolved.sources[0]!.sourceId;
+    const path = `sources/${source}/traces?threadId=known`;
+    const page = tracePage(yield* json(yield* call(path)));
+    expect(page.items).toHaveLength(1);
+    expect((yield* call("resolve", "POST", "{bad")).status).toBe(400);
+    expect((yield* call("resolve", "POST", '{"workspace":"/forged"}')).status).toBe(400);
+    for (const id of ["missing", "../../outside"]) {
+      expect((yield* call("resolve", "POST", JSON.stringify({ threadId: id }))).status).toBe(503);
+    }
+    workspace = NodePath.join(root, "missing");
+    expect((yield* call("resolve", "POST", '{"threadId":"known"}')).status).toBe(503);
+    workspace = root;
+    projectExists = false;
+    expect((yield* call("resolve", "POST", '{"threadId":"known"}')).status).toBe(503);
+    projectExists = true;
+    for (const allowed of [
+      [],
+      ["filesystem:read"],
+      ["orchestration:read"],
+    ] as AuthEnvironmentScope[][]) {
+      scopes = new Set(allowed);
+      expect((yield* call("resolve", "POST", '{"threadId":"known"}')).status).toBe(403);
+    }
+    scopes = new Set(["filesystem:read", "orchestration:read"]);
+    for (const value of ["{malformed", registry("../outside")]) {
+      yield* Effect.promise(() => NodeFSP.writeFile(pointer, value));
+      const result = resolution(
+        yield* json(yield* call("resolve", "POST", '{"threadId":"known"}')),
+      );
+      expect(result.status === "invalid" || result.sources[0]?.status === "forbidden").toBe(true);
+      expect((yield* call(path)).status).toBe(503);
+      expect(yield* Effect.promise(() => NodeFSP.readFile(pointer, "utf8"))).toBe(value);
+    }
+    const outside = yield* Effect.acquireRelease(
+      Effect.promise(() => NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "traces-outside-"))),
+      (path) => Effect.promise(() => NodeFSP.rm(path, { recursive: true, force: true })),
+    );
+    yield* Effect.promise(() =>
+      NodeFSP.symlink(outside, NodePath.join(root, "linked"), "junction"),
+    );
+    yield* Effect.promise(() => NodeFSP.writeFile(pointer, registry("./linked")));
+    expect(
+      resolution(yield* json(yield* call("resolve", "POST", '{"threadId":"known"}'))).sources[0]
+        ?.status,
+    ).toBe("forbidden");
+    expect((yield* call(path)).status).toBe(503);
+    yield* Effect.promise(() => NodeFSP.writeFile(pointer, registry("./data")));
+    const forged = Buffer.from(JSON.stringify(["../data/cards.jsonl", 0, 10, "hash"])).toString(
+      "base64url",
+    );
+    expect((yield* call(`sources/${source}/traces/${forged}?threadId=known`)).status).toBe(503);
+    for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+      const response = yield* call(
+        `sources/${source}/traces/${page.items[0]!.id}?threadId=known`,
+        method,
+        "{}",
+      );
+      expect([404, 405]).toContain(response.status);
+    }
+    for (const flag of ["T3_FORK_EXTENSIONS", "T3_FORK_TRACES_ENABLED"]) {
+      vi.stubEnv(flag, "off");
+      for (const endpoint of ["capabilities", path, "prime/runs", "prime/runs/run_test/traces"]) {
+        expect((yield* call(endpoint)).status).toBe(503);
+      }
+      expect((yield* call("resolve", "POST", '{"threadId":"known"}')).status).toBe(503);
+      expect(yield* json(yield* call("gates"))).toMatchObject({ tracesSurfaceEnabled: false });
+      vi.stubEnv(flag, "on");
+    }
+    vi.stubEnv("T3_FORK_PRESETS_ENABLED", "off");
+    expect(yield* json(yield* call("gates"))).toEqual({
+      tracesSurfaceEnabled: true,
+      promptModifiersEnabled: false,
+    });
+    expect((yield* call("capabilities")).status).toBe(200);
+    expect(yield* Effect.promise(() => NodeFSP.readFile(card, "utf8"))).toBe(bytes);
+    expect(yield* Effect.promise(() => NodeFSP.readFile(pointer, "utf8"))).toBe(registry("./data"));
+    expect(network).not.toHaveBeenCalled();
+  }).pipe(Effect.scoped),
+);

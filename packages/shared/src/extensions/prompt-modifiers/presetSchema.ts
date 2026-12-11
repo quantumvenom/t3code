@@ -1,0 +1,81 @@
+export interface PresetRole {
+  readonly model: string;
+  readonly effort: string;
+  readonly instanceId?: string | undefined;
+}
+
+export interface RunPreset {
+  readonly id: string;
+  readonly version: 1;
+  readonly revision: number;
+  readonly name: string;
+  readonly worker: PresetRole;
+  readonly reviewer: PresetRole;
+  readonly skills: ReadonlyArray<string>;
+  readonly instructions: string;
+}
+
+export const PROCUREMENT_ORCHESTRATOR: RunPreset = {
+  id: "procurement-orchestrator",
+  version: 1,
+  revision: 1,
+  name: "Procurement Orchestrator",
+  worker: { model: "gpt-6.1-sol", effort: "xhigh" },
+  reviewer: { model: "gpt-6.2-astra", effort: "xhigh" },
+  skills: ["procurement-ops", "trace-pointers"],
+  instructions:
+    "Use the configured worker for implementation and the configured reviewer for review when the task calls for those roles. A preset does not authorize delegation or skill mutations; follow the user's instructions and native permissions.",
+};
+
+const object = (value: unknown): Record<string, unknown> | null =>
+  value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+const text = (value: unknown, limit: number) =>
+  typeof value === "string" &&
+  value.trim().length > 0 &&
+  value.length <= limit &&
+  !/[\x00-\x1f\x7f]/.test(value);
+function role(value: unknown): value is PresetRole {
+  const row = object(value);
+  return (
+    row !== null &&
+    text(row.model, 128) &&
+    text(row.effort, 32) &&
+    (row.instanceId === undefined || text(row.instanceId, 128))
+  );
+}
+
+export function parsePreset(value: unknown): RunPreset | null {
+  const row = object(value);
+  if (
+    !row ||
+    row.version !== 1 ||
+    !text(row.id, 64) ||
+    !/^[a-z][a-z0-9-]*$/.test(row.id as string) ||
+    typeof row.revision !== "number" ||
+    !Number.isSafeInteger(row.revision) ||
+    row.revision < 1 ||
+    !text(row.name, 80) ||
+    !role(row.worker) ||
+    !role(row.reviewer) ||
+    !Array.isArray(row.skills) ||
+    row.skills.length > 16 ||
+    !row.skills.every(
+      (skill) => typeof skill === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(skill),
+    ) ||
+    typeof row.instructions !== "string" ||
+    row.instructions.length > 4000
+  )
+    return null;
+  return {
+    id: row.id as string,
+    version: 1,
+    revision: row.revision,
+    name: row.name as string,
+    worker: row.worker,
+    reviewer: row.reviewer,
+    skills: [...new Set(row.skills as string[])],
+    instructions: row.instructions,
+  };
+}

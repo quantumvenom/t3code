@@ -1,0 +1,112 @@
+import {
+  AuthFilesystemReadScope,
+  AuthOrchestrationReadScope,
+  EnvironmentHttpApi,
+  TracesAccessDenied,
+  TracesUnavailable,
+  type ThreadId,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
+import { requireEnvironmentScope } from "../../auth/http.ts";
+import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
+import { forkExtensions } from "../forkExtensions.ts";
+import * as TracesService from "./TracesService.ts";
+import * as PrimeBridge from "./primeBridge.ts";
+
+const enabled = Effect.suspend(() =>
+  forkExtensions().tracesSurfaceEnabled
+    ? Effect.void
+    : Effect.fail(new TracesUnavailable({ reason: "disabled" })),
+);
+const authorize = requireEnvironmentScope(AuthFilesystemReadScope).pipe(
+  Effect.mapError(() => new TracesAccessDenied({})),
+  Effect.andThen(enabled),
+);
+
+export const layer = HttpApiBuilder.group(
+  EnvironmentHttpApi,
+  "forkTraces",
+  Effect.fnUntraced(function* (handlers) {
+    const traces = yield* TracesService.TracesService;
+    const prime = yield* PrimeBridge.PrimeBridge;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const projects = yield* ProjectStore.ProjectStoreV2;
+    const workspace = Effect.fn("TracesHttp.workspace")(function* (threadId: ThreadId) {
+      yield* authorize;
+      yield* requireEnvironmentScope(AuthOrchestrationReadScope).pipe(
+        Effect.mapError(() => new TracesAccessDenied({})),
+      );
+      const shell = yield* threads
+        .getThreadShell(threadId)
+        .pipe(Effect.mapError(() => new TracesUnavailable({ reason: "not_found" })));
+      if (shell === null) return yield* new TracesUnavailable({ reason: "not_found" });
+      const project = yield* projects
+        .get(shell.projectId)
+        .pipe(Effect.mapError(() => new TracesUnavailable({ reason: "not_found" })));
+      if (Option.isNone(project)) return yield* new TracesUnavailable({ reason: "not_found" });
+      return shell.worktreePath ?? project.value.workspaceRoot;
+    });
+    return handlers
+      .handle("gates", () => Effect.sync(forkExtensions))
+      .handle(
+        "capabilities",
+        Effect.fn("TracesHttp.capabilities")(function* () {
+          yield* authorize;
+          return {
+            tracesEnabled: true,
+            workingRead: true,
+            primeConfigured: prime.configured(),
+            cardWrite: false as const,
+            version: 1 as const,
+          };
+        }),
+      )
+      .handle(
+        "resolve",
+        Effect.fn("TracesHttp.resolve")(function* ({ payload }) {
+          return yield* traces.resolve(yield* workspace(payload.threadId));
+        }),
+      )
+      .handle(
+        "traces",
+        Effect.fn("TracesHttp.traces")(function* ({ params, query }) {
+          return yield* traces.list(
+            yield* workspace(query.threadId),
+            params.sourceId,
+            query.cursor,
+          );
+        }),
+      )
+      .handle(
+        "detail",
+        Effect.fn("TracesHttp.detail")(function* ({ params, query }) {
+          return yield* traces.detail(
+            yield* workspace(query.threadId),
+            params.sourceId,
+            params.traceId,
+          );
+        }),
+      )
+      .handle(
+        "primeRuns",
+        Effect.fn("TracesHttp.primeRuns")(function* ({ query }) {
+          yield* authorize;
+          return yield* prime.runs(query.cursor);
+        }),
+      )
+      .handle(
+        "primeTraces",
+        Effect.fn("TracesHttp.primeTraces")(function* ({ params, query }) {
+          yield* authorize;
+          return yield* prime.traces(params.runId, query.cursor);
+        }),
+      );
+  }),
+).pipe(
+  Layer.provide(TracesService.layer),
+  Layer.provide(PrimeBridge.layer().pipe(Layer.provide(PrimeBridge.transportLayer))),
+);
