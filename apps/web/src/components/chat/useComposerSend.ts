@@ -3,6 +3,7 @@ import { withPresetContext } from "~/extensions/prompt-modifiers/presetContext";
 import {
   snapshotPreset,
   snapshotPresetForSend,
+  presetSelectionFailure,
   presetSendError,
 } from "~/extensions/prompt-modifiers/presetStore";
 import { msg } from "gt-react";
@@ -468,6 +469,7 @@ export function useComposerSend(input: ComposerSendInput) {
       readonly prompt: string;
       readonly sendContext: ReturnType<NonNullable<ComposerHandleRef["current"]>["getSendContext"]>;
     },
+    presetAtSend = snapshotPreset(environmentId, composerDraftTarget),
   ) => {
     e?.preventDefault();
     // What the user pressed send on; uploads below can take a while, and a redirect must not
@@ -1018,7 +1020,6 @@ export function useComposerSend(input: ComposerSendInput) {
       );
       return;
     }
-    const presetAtSend = snapshotPreset(environmentId, composerDraftTarget);
     const threadIdForSend = activeThread.id;
     const sendSnapshot = snapshotComposerSend({
       prompt: promptForSend,
@@ -1188,6 +1189,7 @@ export function useComposerSend(input: ComposerSendInput) {
       setThreadError(threadIdForSend, presetSendError(runPresetSnapshot.error));
       return;
     }
+    const validatedPresetAtSend = snapshotPreset(environmentId, composerDraftTarget);
     const messageCreatedAt = new Date().toISOString();
     const outgoingMessageText = formatOutgoingPrompt({
       provider: ctxSelectedProvider,
@@ -1229,6 +1231,8 @@ export function useComposerSend(input: ComposerSendInput) {
       .getState()
       .getComposerDraft(composerDraftTarget);
     const draftChangedDuringPreparation = () => {
+      if (presetSelectionFailure(environmentId, composerDraftTarget, validatedPresetAtSend))
+        return true;
       if (isCurrentRouteThread() && composerRef.current?.hasPendingAttachments() === true)
         return true;
       const draft = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
@@ -1629,6 +1633,8 @@ export function useComposerSend(input: ComposerSendInput) {
 
     let backgroundDraftOpened = false;
     let turnStartSucceeded = false;
+    if (failure === null)
+      failure = presetSelectionFailure(environmentId, composerDraftTarget, validatedPresetAtSend);
     if (failure === null && turnAttachmentsResult._tag === "Success") {
       const sendGroup = draftSendGroup(draftThread?.group, environmentId);
       const bootstrap =
@@ -2016,6 +2022,7 @@ export function useComposerSend(input: ComposerSendInput) {
   };
   const sendWithEnvironmentRefreshLatest = useStableCallback(sendWithEnvironmentRefresh);
   const onSendWithRouting = async (...args: Parameters<typeof onSend>) => {
+    args[5] = snapshotPreset(environmentId, composerDraftTarget);
     args[0]?.preventDefault();
     const workspaceDefault =
       draftId && !sendInFlightRef.current ? readPendingWorkspaceDefault(draftId) : null;

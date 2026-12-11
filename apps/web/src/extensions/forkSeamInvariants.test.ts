@@ -66,6 +66,7 @@ function restoreHooks(path: string, source: string) {
 }
 
 describe("fork extension boundaries", () => {
+  // oxlint-disable-next-line t3code/no-test-timeout-or-unreasoned-skip -- inverse restoration checks three Git snapshots under targeted-suite CPU contention.
   it("restores the baseline exactly after removing declared seam syntax", () => {
     expect(forkSeamManifest.baselineSha).toBe("6d1e86e5a00c0da59c7185404c4797d38b47e523");
     expect(Object.keys(forkSeamHooks).sort()).toEqual(
@@ -100,7 +101,7 @@ describe("fork extension boundaries", () => {
     expect(git("diff", "--name-only", "--diff-filter=D", forkSeamManifest.baselineSha).trim()).toBe(
       "",
     );
-  });
+  }, 30_000);
   it("rejects a removed required launcher registration", () => {
     const path = "apps/web/src/components/RightPanelTabs.tsx";
     const source = sourceAt("working", path);

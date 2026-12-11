@@ -18,6 +18,7 @@ import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import { PROCUREMENT_ORCHESTRATOR } from "@t3tools/shared/extensions/prompt-modifiers/presetSchema";
 import { presetProviders } from "@t3tools/shared/extensions/prompt-modifiers/fixtures.testkit";
+import { planClaudeSkillDispatch } from "../../provider/Drivers/ClaudeSkillDispatch.ts";
 import { compileLivePreset } from "./livePreset.ts";
 import { presetDelegateDefaults } from "./delegateDefaults.ts";
 import { acceptPreset } from "./acceptPreset.ts";
@@ -262,7 +263,41 @@ it.effect(
             presetProviders,
             load,
           )).task,
-        ).toBe("Use $explicit-skill");
+        ).toBe(`Use $explicit-skill\n\n$${skill}`);
+        for (const task of ["Inspect $HOME", `Already use $${skill}-other`]) {
+          const resolved = yield* presetDelegateDefaults(
+            { ...input, task },
+            "codex",
+            presetProviders,
+            load,
+          );
+          expect(resolved.task).toBe(`${task}\n\n$${skill}`);
+        }
+        const mentioned = `Use $${skill} here`;
+        expect(
+          (yield* presetDelegateDefaults(
+            { ...input, task: mentioned },
+            "codex",
+            presetProviders,
+            load,
+          )).task,
+        ).toBe(mentioned);
+        expect(
+          yield* Effect.flip(
+            presetDelegateDefaults(
+              input,
+              "codex",
+              presetProviders.map((provider) => ({
+                ...provider,
+                models: provider.models.filter((entry) => entry.slug !== model),
+              })),
+              load,
+            ),
+          ),
+        ).toMatchObject({
+          _tag: "OrchestratorMcpFailure",
+          code: "model_unavailable",
+        });
         expect(
           yield* presetDelegateDefaults(input, "codex", presetProviders, () => Effect.undefined),
         ).toBe(input);
@@ -294,6 +329,7 @@ it.effect(
     Effect.gen(function* () {
       yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
       const sent: string[] = [];
+      const explicitText = "Use $explicit-skill for this.";
       const localAdapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
         ...adapter,
         openSession: (session) =>
@@ -339,6 +375,15 @@ it.effect(
               startTurn: (turn) =>
                 Effect.sync(() => {
                   sent.push(turn.message.text);
+                  const planned = planClaudeSkillDispatch(
+                    turn.message.text,
+                    new Map([["explicit-skill", { path: "/fixture/explicit-skill" }]]),
+                    turn.inlineContextLength ?? 0,
+                  );
+                  expect(planned?.commandText).toContain("/explicit-skill for this.");
+                  expect(turn.message.text.slice(turn.inlineContextLength ?? 0)).toContain(
+                    explicitText,
+                  );
                 }),
               steerTurn: () => Effect.die("unused"),
               interruptTurn: () => Effect.void,
@@ -415,12 +460,19 @@ it.effect(
             ...command,
             threadId,
             commandId: CommandId.make(`send-${mode}`),
+            text: explicitText,
             messageId,
           });
-          const saved = (yield* orchestrator.getThreadProjection(threadId)).messages.find(
-            (message) => message.id === messageId,
-          )!;
-          expect(saved.text).toBe(command.text);
+          const persisted = yield* orchestrator.getThreadProjection(threadId);
+          const item = persisted.turnItems.find(
+            (item) => item.type === "user_message" && item.messageId === messageId,
+          );
+          expect(item).toBeDefined();
+          expect(item?.type === "user_message" && item.text).toBe(explicitText);
+          if (mode === "during-read" || mode === "before-commit")
+            expect(item).not.toHaveProperty("context.forkRunPreset");
+          const saved = persisted.messages.find((message) => message.id === messageId)!;
+          expect(saved.text).toBe(explicitText);
           if (mode === "during-read" || mode === "before-commit")
             expect(saved.context).not.toHaveProperty("forkRunPreset");
           else expect(saved.context?.forkRunPreset?.worker.instanceId).toBe("codex");
@@ -430,13 +482,65 @@ it.effect(
             ["enabled", "during-read", "before-commit", "before-provider"].indexOf(mode) + 1,
           );
           if (mode === "enabled") expect(sent.at(-1)).toContain("t3-run-preset:v1");
-          else expect(sent.at(-1)).toBe(command.text);
+          else expect(sent.at(-1)).toBe(explicitText);
           expect(
             (yield* orchestrator.getThreadProjection(threadId)).messages.find(
               (message) => message.id === messageId,
             )?.text,
-          ).toBe(command.text);
+          ).toBe(explicitText);
         }
       }).pipe(Effect.provide(testLayer));
+    }),
+);
+
+it.effect(
+  "accepts workspace skills and rejects machine-only skills excluded by the workspace catalog",
+  () =>
+    Effect.gen(function* () {
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+      vi.stubEnv("T3_FORK_EXTENSIONS", "on");
+      vi.stubEnv("T3_FORK_PRESETS_ENABLED", "on");
+      const catalog = presetProviders.map((provider) => ({
+        ...provider,
+        workspaceSnapshots: [
+          {
+            cwd: "/fixture/workspace",
+            checkedAt: "2026-01-01T00:00:00.000Z",
+            skills: [
+              { name: "workspace-skill", path: "/fixture/workspace/SKILL.md", enabled: true },
+            ],
+            slashCommands: [],
+            configOptions: [],
+          },
+        ],
+      }));
+      const withSkill = (skill: string) => ({
+        ...command,
+        context: {
+          ...command.context!,
+          forkRunPreset: {
+            ...PROCUREMENT_ORCHESTRATOR,
+            skills: [skill],
+            worker: { ...PROCUREMENT_ORCHESTRATOR.worker, skills: [skill] },
+          },
+        },
+      });
+      const accepted = yield* acceptPreset(
+        withSkill("workspace-skill"),
+        Effect.succeed(catalog),
+        "codex",
+        "/fixture/workspace",
+      );
+      expect(accepted.context.forkRunPreset?.skills).toEqual(["workspace-skill"]);
+      expect(
+        yield* Effect.flip(
+          acceptPreset(
+            withSkill("procurement-ops"),
+            Effect.succeed(catalog),
+            "codex",
+            "/fixture/workspace",
+          ),
+        ),
+      ).toMatchObject({ _tag: "PresetUnavailable" });
     }),
 );

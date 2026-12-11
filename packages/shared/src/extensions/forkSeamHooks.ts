@@ -51,7 +51,7 @@ export const forkSeamHooks: Readonly<Record<string, ReadonlyArray<ForkSeamHook>>
       before:
         'import { m } from "./i18n/messages";\nimport { resolveStorage } from "./lib/storage";',
       after:
-        'import { m } from "./i18n/messages";\nimport {\n  bindTracesPanelGates,\n  filterTracesPanel,\n  mergeTracesPanels,\n  tracesAllowed,\n} from "./extensions/gateState";\nimport type { TracesSurfaceTab } from "./extensions/traces-surface";\nimport { resolveStorage } from "./lib/storage";',
+        'import { m } from "./i18n/messages";\nimport {\n  bindTracesPanelGates,\n  filterTracesPanel,\n  mergeTracesPanels,\n  migrateTracesSurface,\n  tracesAllowed,\n} from "./extensions/gateState";\nimport type { TracesSurfaceTab } from "./extensions/traces-surface";\nimport { resolveStorage } from "./lib/storage";',
       count: 1,
     },
     {
@@ -80,7 +80,7 @@ export const forkSeamHooks: Readonly<Record<string, ReadonlyArray<ForkSeamHook>>
       before:
         '                    const kind = (surface as { kind?: string }).kind;\n                    if (kind === "thread" || kind === "side-chat") {',
       after:
-        '                    const kind = (surface as { kind?: string }).kind;\n                    if (kind === "traces")\n                      return tracesAllowed(parseScopedThreadKey(threadKey)?.environmentId)\n                        ? [{ id: "traces", kind: "traces" }]\n                        : [];\n                    if (kind === "thread" || kind === "side-chat") {',
+        '                    const kind = (surface as { kind?: string }).kind;\n                    if (kind === "traces")\n                      return migrateTracesSurface(parseScopedThreadKey(threadKey)?.environmentId);\n                    if (kind === "thread" || kind === "side-chat") {',
       count: 1,
     },
     {
@@ -260,14 +260,14 @@ export const forkSeamHooks: Readonly<Record<string, ReadonlyArray<ForkSeamHook>>
       file: "apps/web/src/components/chat/useComposerSend.ts",
       before: 'import * as Equal from "effect/Equal";\nimport { msg } from "gt-react";',
       after:
-        'import * as Equal from "effect/Equal";\nimport { withPresetContext } from "~/extensions/prompt-modifiers/presetContext";\nimport {\n  snapshotPreset,\n  snapshotPresetForSend,\n  presetSendError,\n} from "~/extensions/prompt-modifiers/presetStore";\nimport { msg } from "gt-react";',
+        'import * as Equal from "effect/Equal";\nimport { withPresetContext } from "~/extensions/prompt-modifiers/presetContext";\nimport {\n  snapshotPreset,\n  snapshotPresetForSend,\n  presetSelectionFailure,\n  presetSendError,\n} from "~/extensions/prompt-modifiers/presetStore";\nimport { msg } from "gt-react";',
       count: 1,
     },
     {
       file: "apps/web/src/components/chat/useComposerSend.ts",
-      before: "    }\n    const threadIdForSend = activeThread.id;",
+      before: "    },\n  ) => {",
       after:
-        "    }\n    const presetAtSend = snapshotPreset(environmentId, composerDraftTarget);\n    const threadIdForSend = activeThread.id;",
+        "    },\n    presetAtSend = snapshotPreset(environmentId, composerDraftTarget),\n  ) => {",
       count: 1,
     },
     {
@@ -275,7 +275,7 @@ export const forkSeamHooks: Readonly<Record<string, ReadonlyArray<ForkSeamHook>>
       before:
         "    const messageIdForSend = newMessageId();\n    const messageCreatedAt = new Date().toISOString();",
       after:
-        "    const messageIdForSend = newMessageId();\n    sendInFlightRef.current = true;\n    const runPresetSnapshot = await snapshotPresetForSend(\n      environmentId,\n      composerDraftTarget,\n      messageTextForSend,\n      approvalFeedbackTarget !== undefined || (sendCtx?.shownPendingApprovalIds.length ?? 0) > 0,\n      ctxSelectedModelSelection.instanceId,\n      presetAtSend,\n    ).finally(() => {\n      sendInFlightRef.current = false;\n    });\n    if (runPresetSnapshot.error) {\n      setThreadError(threadIdForSend, presetSendError(runPresetSnapshot.error));\n      return;\n    }\n    const messageCreatedAt = new Date().toISOString();",
+        "    const messageIdForSend = newMessageId();\n    sendInFlightRef.current = true;\n    const runPresetSnapshot = await snapshotPresetForSend(\n      environmentId,\n      composerDraftTarget,\n      messageTextForSend,\n      approvalFeedbackTarget !== undefined || (sendCtx?.shownPendingApprovalIds.length ?? 0) > 0,\n      ctxSelectedModelSelection.instanceId,\n      presetAtSend,\n    ).finally(() => {\n      sendInFlightRef.current = false;\n    });\n    if (runPresetSnapshot.error) {\n      setThreadError(threadIdForSend, presetSendError(runPresetSnapshot.error));\n      return;\n    }\n    const validatedPresetAtSend = snapshotPreset(environmentId, composerDraftTarget);\n    const messageCreatedAt = new Date().toISOString();",
       count: 1,
     },
     {
@@ -288,9 +288,33 @@ export const forkSeamHooks: Readonly<Record<string, ReadonlyArray<ForkSeamHook>>
     {
       file: "apps/web/src/components/chat/useComposerSend.ts",
       before:
+        "    const draftChangedDuringPreparation = () => {\n      if (isCurrentRouteThread() && composerRef.current?.hasPendingAttachments() === true)",
+      after:
+        "    const draftChangedDuringPreparation = () => {\n      if (presetSelectionFailure(environmentId, composerDraftTarget, validatedPresetAtSend))\n        return true;\n      if (isCurrentRouteThread() && composerRef.current?.hasPendingAttachments() === true)",
+      count: 1,
+    },
+    {
+      file: "apps/web/src/components/chat/useComposerSend.ts",
+      before:
+        '    let turnStartSucceeded = false;\n    if (failure === null && turnAttachmentsResult._tag === "Success") {',
+      after:
+        '    let turnStartSucceeded = false;\n    if (failure === null)\n      failure = presetSelectionFailure(environmentId, composerDraftTarget, validatedPresetAtSend);\n    if (failure === null && turnAttachmentsResult._tag === "Success") {',
+      count: 1,
+    },
+    {
+      file: "apps/web/src/components/chat/useComposerSend.ts",
+      before:
         "              text: outgoingMessageText,\n              context: buildOutgoingMessageContext(\n                boundAttachmentIds(turnAttachmentsResult.value, composerAttachmentsSnapshot),\n              ),",
       after:
         "              text: outgoingMessageText,\n              context: withPresetContext(\n                buildOutgoingMessageContext(\n                  boundAttachmentIds(turnAttachmentsResult.value, composerAttachmentsSnapshot),\n                ),\n                runPresetSnapshot.preset,\n              ),",
+      count: 1,
+    },
+    {
+      file: "apps/web/src/components/chat/useComposerSend.ts",
+      before:
+        "  const onSendWithRouting = async (...args: Parameters<typeof onSend>) => {\n    args[0]?.preventDefault();",
+      after:
+        "  const onSendWithRouting = async (...args: Parameters<typeof onSend>) => {\n    args[5] = snapshotPreset(environmentId, composerDraftTarget);\n    args[0]?.preventDefault();",
       count: 1,
     },
   ],
@@ -306,7 +330,7 @@ export const forkSeamHooks: Readonly<Record<string, ReadonlyArray<ForkSeamHook>>
       file: "apps/web/src/components/chat/ChatComposer.tsx",
       before: "  });\n  const noProviderAvailable =",
       after:
-        "  });\n  useRecordPresetParent(environmentId, composerDraftTarget, selectedInstanceId);\n  const noProviderAvailable =",
+        "  });\n  useRecordPresetParent(environmentId, composerDraftTarget, selectedInstanceId, gitCwd);\n  const noProviderAvailable =",
       count: 1,
     },
   ],
@@ -432,14 +456,14 @@ export const forkSeamHooks: Readonly<Record<string, ReadonlyArray<ForkSeamHook>>
       file: "apps/server/src/orchestration-v2/Orchestrator.ts",
       before: "    );\n    if (command.steerFollowUpOfRunId !== undefined) {",
       after:
-        "    );\n    command = yield* acceptRunPreset(\n      command,\n      (command.modelSelection ?? projection.thread.modelSelection).instanceId,\n    ).pipe(mapDispatchError(command));\n    if (command.steerFollowUpOfRunId !== undefined) {",
+        "    );\n    command = yield* acceptRunPreset(\n      command,\n      (command.modelSelection ?? projection.thread.modelSelection).instanceId,\n      projection.thread,\n    ).pipe(mapDispatchError(command));\n    if (command.steerFollowUpOfRunId !== undefined) {",
       count: 1,
     },
     {
       file: "apps/server/src/orchestration-v2/Orchestrator.ts",
       before: "    }\n    const editedAttachments =",
       after:
-        "    }\n    const acceptedQueuedPreset = yield* acceptRunPreset(\n      {\n        text: command.text,\n        context: command.context ?? queuedMessage.context,\n        createdBy: queuedMessage.createdBy,\n      },\n      modelSelection.instanceId,\n    ).pipe(mapDispatchError(command));\n    command = { ...command, context: acceptedQueuedPreset.context };\n    const editedAttachments =",
+        "    }\n    const acceptedQueuedPreset = yield* acceptRunPreset(\n      {\n        threadId: command.threadId,\n        text: command.text,\n        context: command.context ?? queuedMessage.context,\n        createdBy: queuedMessage.createdBy,\n      },\n      modelSelection.instanceId,\n      projection.thread,\n    ).pipe(mapDispatchError(command));\n    command = { ...command, context: acceptedQueuedPreset.context };\n    const editedAttachments =",
       count: 1,
     },
   ],
@@ -466,7 +490,7 @@ export const forkSeamHooks: Readonly<Record<string, ReadonlyArray<ForkSeamHook>>
       file: "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
       before: 'import * as Cause from "effect/Cause";\nimport * as Context from "effect/Context";',
       after:
-        'import * as Cause from "effect/Cause";\nimport { makePresetCompilation } from "../extensions/prompt-modifiers/acceptPreset.ts";\nimport * as Context from "effect/Context";',
+        'import * as Cause from "effect/Cause";\nimport { presetInlineContextLength } from "../extensions/prompt-modifiers/livePreset.ts";\nimport { makePresetCompilation } from "../extensions/prompt-modifiers/acceptPreset.ts";\nimport * as Context from "effect/Context";',
       count: 1,
     },
     {
@@ -483,6 +507,14 @@ export const forkSeamHooks: Readonly<Record<string, ReadonlyArray<ForkSeamHook>>
         '            turnInput.resume && prompted && userText === "" ? RESUME_PROMPT : userText;\n          const text = slashCommand ? userText : withInlineContext(context, requestText);\n          const operation =',
       after:
         '            turnInput.resume && prompted && userText === "" ? RESUME_PROMPT : userText;\n          const text =\n            compact || slashCommand\n              ? userText\n              : yield* compileRunPreset(\n                  providerMessage,\n                  run.providerInstanceId,\n                  withInlineContext(context, requestText),\n                );\n          const operation =',
+      count: 1,
+    },
+    {
+      file: "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
+      before:
+        "                    ? {}\n                    : { inlineContextLength: text.length - userText.length }),\n                });",
+      after:
+        "                    ? {}\n                    : {\n                        inlineContextLength: presetInlineContextLength(\n                          withInlineContext(context, requestText),\n                          requestText,\n                        ),\n                      }),\n                });",
       count: 1,
     },
     {
@@ -548,7 +580,7 @@ export const forkSeamHooks: Readonly<Record<string, ReadonlyArray<ForkSeamHook>>
       before:
         "      const providers = yield* loadProviders;\n      const key = yield* requestKey(input.clientRequestId);",
       after:
-        '      const providers = yield* loadProviders;\n      input = yield* presetDelegateDefaults(input, parentRun.providerInstanceId, providers, () =>\n        threadManagement\n          .getThreadRecords(parent.thread.id, ["messages"], {\n            messageIds: [parentRun.userMessageId],\n          })\n          .pipe(\n            Effect.map(\n              (records) =>\n                records.messages?.find((message) => message.id === parentRun.userMessageId)\n                  ?.context,\n            ),\n            Effect.mapError(threadManagementFailure),\n          ),\n      );\n      const key = yield* requestKey(input.clientRequestId);',
+        '      const providers = yield* loadProviders;\n      input = yield* presetDelegateDefaults(\n        input,\n        parentRun.providerInstanceId,\n        providers,\n        () =>\n          threadManagement\n            .getThreadRecords(parent.thread.id, ["messages"], {\n              messageIds: [parentRun.userMessageId],\n            })\n            .pipe(\n              Effect.map(\n                (records) =>\n                  records.messages?.find((message) => message.id === parentRun.userMessageId)\n                    ?.context,\n              ),\n              Effect.mapError(threadManagementFailure),\n            ),\n        parent.thread.id,\n      );\n      const key = yield* requestKey(input.clientRequestId);',
       count: 1,
     },
   ],

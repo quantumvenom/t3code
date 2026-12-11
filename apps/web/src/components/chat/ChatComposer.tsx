@@ -1175,7 +1175,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     lockedInstanceId:
       activeThread?.runtime?.providerInstanceId ?? activeThreadModelSelection?.instanceId,
   });
-  useRecordPresetParent(environmentId, composerDraftTarget, selectedInstanceId);
+  useRecordPresetParent(environmentId, composerDraftTarget, selectedInstanceId, gitCwd);
   const noProviderAvailable =
     selectedProviderEntry === undefined && multipleModelSelections === null;
   const providerCatalogPending = noProviderAvailable && !providerCatalogKnown;

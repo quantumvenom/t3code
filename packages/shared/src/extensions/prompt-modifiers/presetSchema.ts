@@ -58,7 +58,15 @@ function role(value: unknown): value is PresetRole {
   );
 }
 
-export function presetRoleChoices(providers: ReadonlyArray<ServerProvider>) {
+function skillsForWorkspace(provider: ServerProvider, cwd?: string | null) {
+  return (
+    (cwd
+      ? provider.workspaceSnapshots?.find((snapshot) => snapshot.cwd === cwd)?.skills
+      : undefined) ?? provider.skills
+  );
+}
+
+export function presetRoleChoices(providers: ReadonlyArray<ServerProvider>, cwd?: string | null) {
   return providers
     .filter(
       (provider) =>
@@ -86,7 +94,7 @@ export function presetRoleChoices(providers: ReadonlyArray<ServerProvider>) {
               descriptor?.type === "select"
                 ? descriptor.options.map((option) => option.id)
                 : ["default"],
-            skills: provider.skills
+            skills: skillsForWorkspace(provider, cwd)
               .filter((skill) => skill.enabled && !skill.userInvocationOnly)
               .map((skill) => skill.name),
           },
@@ -99,8 +107,9 @@ export function validatePresetCapabilities(
   preset: RunPreset,
   providers: ReadonlyArray<ServerProvider>,
   parentInstanceId?: string | undefined,
+  cwd?: string | null,
 ): RunPreset | null {
-  const choices = presetRoleChoices(providers);
+  const choices = presetRoleChoices(providers, cwd);
   const resolve = (role: PresetRole) => {
     const candidates = choices.filter(
       (choice) =>
@@ -130,7 +139,7 @@ export function validatePresetCapabilities(
           provider.availability !== "unavailable",
       )
       .flatMap((provider) =>
-        provider.skills
+        skillsForWorkspace(provider, cwd)
           .filter((skill) => skill.enabled && !skill.userInvocationOnly)
           .map((skill) => skill.name),
       ),

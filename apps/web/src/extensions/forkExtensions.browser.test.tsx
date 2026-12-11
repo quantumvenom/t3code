@@ -182,9 +182,14 @@ it("hides the entire preset footer after confirmed server disable despite a save
 it("holds cold persisted Traces until the first authoritative enabled or disabled answer", async () => {
   await using screen = await render(<div />);
   expect(screen.container).toBeDefined();
-  for (const enabled of [true, false]) {
+  for (const [enabled, version] of [
+    [true, 17],
+    [false, 17],
+    [true, 16],
+    [false, 16],
+  ] as const) {
     const target = {
-      environmentId: EnvironmentId.make(`cold-${enabled}`),
+      environmentId: EnvironmentId.make(`cold-${enabled}-${version}`),
       threadId: ThreadId.make("thread"),
     };
     const key = scopedThreadKey(target);

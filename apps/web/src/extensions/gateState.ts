@@ -67,3 +67,14 @@ export function mergeTracesPanels<T extends { byThreadKey: Panels }>(
   const merged = { ...current, ...(persisted as Partial<T>) };
   return { ...merged, byThreadKey: filterPanels(merged.byThreadKey) };
 }
+
+export function migrateTracesSurface(environmentId?: string) {
+  return filterTracesPanel(
+    {
+      surfaces: [{ id: "traces" as const, kind: "traces" as const }],
+      activeSurfaceId: "traces",
+      isOpen: true,
+    },
+    environmentId,
+  ).surfaces;
+}

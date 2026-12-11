@@ -1,5 +1,4 @@
 import { useAtomValue } from "@effect/atom-react";
-import { useEffect } from "react";
 import { executeConnectedEnvironmentHttpRequest } from "@t3tools/client-runtime/state/environmentHttpAuth";
 import {
   createEnvironmentCommand,
@@ -17,6 +16,7 @@ import { clearEnvironmentPresets } from "./prompt-modifiers/presetStore";
 
 const unavailable = { tracesSurfaceEnabled: false, promptModifiersEnabled: false };
 const disabledAtom = Atom.make(AsyncResult.success(unavailable));
+const disabledLearnedAtom = Atom.make(null);
 export function unsupportedGates(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   const row = error as Record<string, unknown>;
@@ -36,13 +36,19 @@ const gates = Effect.fn("ForkExtensions.gates")(() =>
     request: ({ client, headers }) => client.gates({ headers }),
   }).pipe(Effect.catchIf(unsupportedGates, () => Effect.succeed(unavailable))),
 );
+const learnedGates = Atom.family((_environmentId: EnvironmentId) =>
+  Atom.make<typeof unavailable | null>(null),
+);
+function publishGates(environmentId: EnvironmentId, value: typeof unavailable) {
+  appAtomRegistry.set(learnedGates(environmentId), value);
+  recordTracesGate(environmentId, value.tracesSurfaceEnabled);
+  if (!value.promptModifiersEnabled) clearEnvironmentPresets(environmentId);
+}
 const query = createEnvironmentQueryAtomFamily(connectionAtomRuntime, {
   label: "fork:gates",
   execute: (input: { environmentId: EnvironmentId }) =>
     gates().pipe(
-      Effect.tap((value) =>
-        Effect.sync(() => recordTracesGate(input.environmentId, value.tracesSurfaceEnabled)),
-      ),
+      Effect.tap((value) => Effect.sync(() => publishGates(input.environmentId, value))),
     ),
   idleTtlMs: 0,
 });
@@ -57,14 +63,8 @@ export function useForkExtensionGates(environmentId: EnvironmentId | null) {
       ? query({ environmentId, input: { environmentId } })
       : disabledAtom,
   );
-  const server = AsyncResult.isSuccess(result) ? result.value : unavailable;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- authoritative server gates reconcile persisted panels and preset selections.
-  useEffect(() => {
-    if (environmentId && AsyncResult.isSuccess(result)) {
-      recordTracesGate(environmentId, result.value.tracesSurfaceEnabled);
-      if (!result.value.promptModifiersEnabled) clearEnvironmentPresets(environmentId);
-    }
-  }, [environmentId, result]);
+  const learned = useAtomValue(environmentId ? learnedGates(environmentId) : disabledLearnedAtom);
+  const server = AsyncResult.isSuccess(result) ? (learned ?? result.value) : unavailable;
   return {
     resolved: AsyncResult.isSuccess(result),
     failed: AsyncResult.isFailure(result),
@@ -73,11 +73,13 @@ export function useForkExtensionGates(environmentId: EnvironmentId | null) {
   };
 }
 
-export function readForkExtensionGates(environmentId: EnvironmentId) {
-  return runAtomCommand(
+export async function readForkExtensionGates(environmentId: EnvironmentId) {
+  const result = await runAtomCommand(
     appAtomRegistry,
     command,
     { environmentId, input: {} },
     { reportFailure: false },
   );
+  if (result._tag === "Success") publishGates(environmentId, result.value);
+  return result;
 }

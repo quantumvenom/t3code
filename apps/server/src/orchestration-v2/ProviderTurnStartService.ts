@@ -28,6 +28,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import { presetInlineContextLength } from "../extensions/prompt-modifiers/livePreset.ts";
 import { makePresetCompilation } from "../extensions/prompt-modifiers/acceptPreset.ts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -3072,7 +3073,12 @@ export const layer: Layer.Layer<
                   },
                   ...(text === userText
                     ? {}
-                    : { inlineContextLength: text.length - userText.length }),
+                    : {
+                        inlineContextLength: presetInlineContextLength(
+                          withInlineContext(context, requestText),
+                          requestText,
+                        ),
+                      }),
                 });
           yield* operation.pipe(
             // Clear pending handoff markers for refused prompts so the next turn retains the native session.

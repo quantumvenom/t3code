@@ -72,8 +72,10 @@ async function loadAnchors(): Promise<ReadonlyArray<ApprovedAnchor>> {
   for (const entry of configuredRoots()) {
     try {
       safePath(entry);
-      const canonicalPath = await NodeFSP.realpath(entry);
-      if (NodePath.resolve(entry) !== canonicalPath || !localPath(canonicalPath)) continue;
+      const canonicalPath = await NodeFSP.realpath(entry.trim());
+      const driveCase = (path: string) => path.replace(/^[a-z]:/i, (drive) => drive.toUpperCase());
+      if (driveCase(entry.trim()) !== driveCase(canonicalPath) || !localPath(canonicalPath))
+        continue;
       const info = await NodeFSP.stat(canonicalPath);
       if (info.isDirectory()) anchors.push({ canonicalPath, dev: info.dev, ino: info.ino });
     } catch {
@@ -116,14 +118,25 @@ function uniqueKeys(node: JsonNode | undefined): boolean {
   return (node.children ?? []).every(uniqueKeys);
 }
 
+interface AuthorizedSource {
+  readonly rootPath: string;
+  readonly pinnedAnchor?: ApprovedAnchor;
+}
+async function verifySource(source: AuthorizedSource) {
+  if (source.pinnedAnchor) await verifyAnchor(source.pinnedAnchor);
+  if ((await NodeFSP.realpath(source.rootPath)) !== source.rootPath) fail("invalid_request");
+}
+
 async function readAt(
-  root: string,
+  source: AuthorizedSource,
   file: string,
   offset: number,
   limit: number,
   signal: AbortSignal,
 ) {
   signal.throwIfAborted();
+  await verifySource(source);
+  const root = source.rootPath;
   const candidate = NodePath.resolve(root, file);
   if (!inside(root, candidate)) return fail("invalid_request");
   const canonical = await NodeFSP.realpath(candidate);
@@ -143,6 +156,7 @@ async function readAt(
     const buffer = Buffer.alloc(Math.min(limit, Math.max(0, info.size - offset)));
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset);
     signal.throwIfAborted();
+    await verifySource(source);
     if (
       (await NodeFSP.realpath(candidate)) !== canonical ||
       (await NodeFSP.realpath(root)) !== root ||
@@ -159,7 +173,7 @@ async function readAt(
 
 interface ResolvedRegistry {
   readonly resolution: TraceResolution;
-  readonly roots: ReadonlyMap<string, string>;
+  readonly roots: ReadonlyMap<string, AuthorizedSource>;
 }
 
 async function resolveRegistry(
@@ -193,7 +207,7 @@ async function resolveRegistry(
     if (!inside(root, control) || control !== NodePath.join(root, ".t3"))
       return fail("invalid_request");
     const read = await readAt(
-      root,
+      { rootPath: root },
       ".t3/trace-pointers.json",
       0,
       TRACE_READ_LIMITS.registryBytes + 1,
@@ -207,7 +221,7 @@ async function resolveRegistry(
     if (registry.active !== null && !Object.hasOwn(registry.datasets, registry.active))
       return fail("invalid_request");
     const sources: TraceSource[] = [];
-    const roots = new Map<string, string>();
+    const roots = new Map<string, AuthorizedSource>();
     for (const [name, dataset] of Object.entries(registry.datasets)) {
       safePath(dataset.root);
       const requested = NodePath.resolve(root, dataset.root);
@@ -222,13 +236,18 @@ async function resolveRegistry(
         try {
           const canonical = await NodeFSP.realpath(requested);
           let approved = inside(root, canonical);
+          let pinnedAnchor: ApprovedAnchor | undefined;
           for (const host of hosts) {
             await verifyAnchor(host);
-            if (inside(host.canonicalPath, canonical)) approved = true;
+            if (inside(host.canonicalPath, canonical)) {
+              approved = true;
+              pinnedAnchor = host;
+            }
           }
           if (!localPath(canonical) || !approved) status = "forbidden";
           else if (!(await NodeFSP.stat(canonical)).isDirectory()) status = "unavailable";
-          else roots.set(sourceId, canonical);
+          else
+            roots.set(sourceId, { rootPath: canonical, ...(pinnedAnchor ? { pinnedAnchor } : {}) });
         } catch (cause) {
           status = isTracesUnavailable(cause) ? "forbidden" : "unavailable";
         }
@@ -275,10 +294,13 @@ async function sourceRoot(
   return registry.roots.get(sourceId) ?? fail("not_found");
 }
 
-async function inventory(root: string, signal: AbortSignal) {
+async function inventory(source: AuthorizedSource, signal: AbortSignal) {
+  await verifySource(source);
+  const root = source.rootPath;
   const files: { name: string; size: number; mtime: number }[] = [];
   let entries = 0;
   async function visit(relative: string, depth: number): Promise<void> {
+    await verifySource(source);
     const directory = NodePath.resolve(root, relative);
     const canonical = await NodeFSP.realpath(directory);
     if (!inside(root, canonical)) return fail("invalid_request");
@@ -297,6 +319,7 @@ async function inventory(root: string, signal: AbortSignal) {
     }
   }
   await visit("", 0);
+  await verifySource(source);
   files.sort((a, b) => a.name.localeCompare(b.name));
   return { files, fingerprint: digest(JSON.stringify(files)) };
 }

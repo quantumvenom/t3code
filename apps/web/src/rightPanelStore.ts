@@ -14,6 +14,7 @@ import {
   bindTracesPanelGates,
   filterTracesPanel,
   mergeTracesPanels,
+  migrateTracesSurface,
   tracesAllowed,
 } from "./extensions/gateState";
 import type { TracesSurfaceTab } from "./extensions/traces-surface";
@@ -768,9 +769,7 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                     if (!surface || typeof surface !== "object") return [];
                     const kind = (surface as { kind?: string }).kind;
                     if (kind === "traces")
-                      return tracesAllowed(parseScopedThreadKey(threadKey)?.environmentId)
-                        ? [{ id: "traces", kind: "traces" }]
-                        : [];
+                      return migrateTracesSurface(parseScopedThreadKey(threadKey)?.environmentId);
                     if (kind === "thread" || kind === "side-chat") {
                       const decoded = decodeThreadSurface(surface);
                       return decoded === null ? [] : [decoded];

@@ -227,6 +227,10 @@ describe("working trace read boundary", () => {
         NodePath.join(workspace, ".t3/trace-pointers.json"),
         JSON.stringify({ version: 1, active: "data", datasets: { data: { root: anchor } } }),
       );
+      vi.stubEnv("T3_FORK_TRACES_ALLOWED_ROOTS", JSON.stringify([anchor + NodePath.sep + "."]));
+      expect((yield* service((traces) => traces.resolve(workspace))).sources[0]?.status).toBe(
+        "forbidden",
+      );
       vi.stubEnv("T3_FORK_TRACES_ALLOWED_ROOTS", JSON.stringify([anchor]));
       yield* service((traces) =>
         Effect.gen(function* () {
@@ -488,3 +492,64 @@ describe("Prime read bridge", () => {
     }),
   );
 });
+
+it.effect(
+  "rechecks pinned anchors during inventory and post-read even when dataset files keep their identity",
+  () =>
+    Effect.gen(function* () {
+      const workspace = yield* fixture;
+      const outside = yield* fixture;
+      const anchor = NodePath.join(outside, "approved");
+      const dataset = NodePath.join(anchor, "dataset");
+      yield* Effect.promise(async () => {
+        await NodeFSP.mkdir(dataset, { recursive: true });
+        await NodeFSP.writeFile(NodePath.join(dataset, "train.jsonl"), '{"trace_id":"pinned"}\n');
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+      yield* write(
+        NodePath.join(workspace, ".t3/trace-pointers.json"),
+        JSON.stringify({ version: 1, active: "data", datasets: { data: { root: dataset } } }),
+      );
+      vi.stubEnv("T3_FORK_TRACES_ALLOWED_ROOTS", JSON.stringify([anchor]));
+      let swaps = 0;
+      const replaceAnchor = async () => {
+        const old = anchor + "-old-" + swaps++;
+        await NodeFSP.rename(anchor, old);
+        await NodeFSP.mkdir(anchor);
+        await NodeFSP.rename(NodePath.join(old, "dataset"), dataset);
+      };
+      yield* service((traces) =>
+        Effect.gen(function* () {
+          const source = (yield* traces.resolve(workspace)).sources[0]!.sourceId;
+          const page = yield* traces.list(workspace, source);
+          const open = NodeFS.promises.open;
+          using _restoreExports = { [Symbol.dispose]: NodeModule.syncBuiltinESMExports };
+          using _open = vi.spyOn(NodeFS.promises, "open").mockImplementation(async (...args) => {
+            if (String(args[0]).endsWith("train.jsonl")) await replaceAnchor();
+            return open(...args);
+          });
+          NodeModule.syncBuiltinESMExports();
+          expect(
+            yield* Effect.flip(traces.detail(workspace, source, page.items[0]!.id)),
+          ).toMatchObject({ reason: "invalid_request" });
+        }),
+      );
+      yield* service((traces) =>
+        Effect.gen(function* () {
+          const source = (yield* traces.resolve(workspace)).sources[0]!.sourceId;
+          const opendir = NodeFS.promises.opendir;
+          using _restoreExports = { [Symbol.dispose]: NodeModule.syncBuiltinESMExports };
+          using _directory = vi
+            .spyOn(NodeFS.promises, "opendir")
+            .mockImplementation(async (...args) => {
+              await replaceAnchor();
+              return opendir(...args);
+            });
+          NodeModule.syncBuiltinESMExports();
+          expect(yield* Effect.flip(traces.list(workspace, source))).toMatchObject({
+            reason: "invalid_request",
+          });
+        }),
+      );
+    }),
+);

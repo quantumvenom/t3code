@@ -8069,6 +8069,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     command = yield* acceptRunPreset(
       command,
       (command.modelSelection ?? projection.thread.modelSelection).instanceId,
+      projection.thread,
     ).pipe(mapDispatchError(command));
     if (command.steerFollowUpOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.steerFollowUpOfRunId);
@@ -13977,11 +13978,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     const acceptedQueuedPreset = yield* acceptRunPreset(
       {
+        threadId: command.threadId,
         text: command.text,
         context: command.context ?? queuedMessage.context,
         createdBy: queuedMessage.createdBy,
       },
       modelSelection.instanceId,
+      projection.thread,
     ).pipe(mapDispatchError(command));
     command = { ...command, context: acceptedQueuedPreset.context };
     const editedAttachments =

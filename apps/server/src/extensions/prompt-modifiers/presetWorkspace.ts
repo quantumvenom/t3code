@@ -1,0 +1,20 @@
+import type { ThreadId, OrchestrationV2AppThread } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
+import { ProjectStoreV2 } from "../../orchestration-v2/ProjectStore.ts";
+
+export const presetWorkspace = Effect.fn("ForkPresets.workspace")(function* (
+  threadId?: ThreadId,
+  currentThread?: Pick<OrchestrationV2AppThread, "projectId" | "worktreePath">,
+) {
+  if (!threadId) return undefined;
+  const projections = yield* Effect.serviceOption(ProjectionStoreV2);
+  if (Option.isNone(projections)) return undefined;
+  const thread = currentThread ?? (yield* projections.value.getThread(threadId).pipe(Effect.orDie));
+  if (thread.worktreePath) return thread.worktreePath;
+  const projects = yield* Effect.serviceOption(ProjectStoreV2);
+  if (Option.isNone(projects)) return undefined;
+  const project = yield* projects.value.get(thread.projectId).pipe(Effect.orDie);
+  return Option.isSome(project) ? project.value.workspaceRoot : undefined;
+});

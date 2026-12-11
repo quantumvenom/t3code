@@ -3236,19 +3236,24 @@ const make = Effect.gen(function* () {
         );
       }
       const providers = yield* loadProviders;
-      input = yield* presetDelegateDefaults(input, parentRun.providerInstanceId, providers, () =>
-        threadManagement
-          .getThreadRecords(parent.thread.id, ["messages"], {
-            messageIds: [parentRun.userMessageId],
-          })
-          .pipe(
-            Effect.map(
-              (records) =>
-                records.messages?.find((message) => message.id === parentRun.userMessageId)
-                  ?.context,
+      input = yield* presetDelegateDefaults(
+        input,
+        parentRun.providerInstanceId,
+        providers,
+        () =>
+          threadManagement
+            .getThreadRecords(parent.thread.id, ["messages"], {
+              messageIds: [parentRun.userMessageId],
+            })
+            .pipe(
+              Effect.map(
+                (records) =>
+                  records.messages?.find((message) => message.id === parentRun.userMessageId)
+                    ?.context,
+              ),
+              Effect.mapError(threadManagementFailure),
             ),
-            Effect.mapError(threadManagementFailure),
-          ),
+        parent.thread.id,
       );
       const key = yield* requestKey(input.clientRequestId);
       const commandId = stableCommandId({

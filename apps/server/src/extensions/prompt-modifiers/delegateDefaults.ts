@@ -1,11 +1,13 @@
 import {
   ProviderInstanceId,
+  OrchestratorMcpFailure,
   type OrchestratorMcpDelegateTaskInput,
   type OrchestrationMessageContext,
   type ServerProvider,
 } from "@t3tools/contracts";
 import { validatePresetCapabilities } from "@t3tools/shared/extensions/prompt-modifiers/presetSchema";
 import * as Effect from "effect/Effect";
+import { presetWorkspace } from "./presetWorkspace.ts";
 import { forkExtensions } from "../forkExtensions.ts";
 
 export const presetDelegateDefaults = Effect.fn("ForkPresets.delegateDefaults")(function* <E>(
@@ -13,6 +15,7 @@ export const presetDelegateDefaults = Effect.fn("ForkPresets.delegateDefaults")(
   parentInstanceId: string,
   providers: ReadonlyArray<ServerProvider>,
   loadContext: () => Effect.Effect<OrchestrationMessageContext | undefined, E>,
+  threadId?: import("@t3tools/contracts").ThreadId,
 ) {
   if (
     !forkExtensions().promptModifiersEnabled ||
@@ -22,8 +25,22 @@ export const presetDelegateDefaults = Effect.fn("ForkPresets.delegateDefaults")(
     return input;
   const context = yield* loadContext();
   if (!forkExtensions().promptModifiersEnabled || !context?.forkRunPreset) return input;
-  const preset = validatePresetCapabilities(context.forkRunPreset, providers, parentInstanceId);
-  if (!preset) return input;
+  const cwd = yield* presetWorkspace(threadId);
+  if (!forkExtensions().promptModifiersEnabled) return input;
+  const preset = validatePresetCapabilities(
+    context.forkRunPreset,
+    providers,
+    parentInstanceId,
+    cwd,
+  );
+  if (!preset) {
+    if (input.target !== undefined) return input;
+    return yield* new OrchestratorMcpFailure({
+      code: "model_unavailable",
+      message:
+        "Run preset worker or reviewer is unavailable. Review the preset or provide an explicit target.",
+    });
+  }
   const role = input.role === "review" ? preset.reviewer : preset.worker;
   const explicit = input.target;
   if (
@@ -35,7 +52,8 @@ export const presetDelegateDefaults = Effect.fn("ForkPresets.delegateDefaults")(
         providers.find((provider) => provider.instanceId === role.instanceId)?.driver)
   )
     return input;
-  const skills = /\$[A-Za-z][A-Za-z0-9_-]*/.test(input.task) ? [] : (role.skills ?? []);
+  const mentions = new Set(input.task.match(/\$[A-Za-z0-9][A-Za-z0-9_-]*/g) ?? []);
+  const skills = (role.skills ?? []).filter((skill) => !mentions.has(`$${skill}`));
   return {
     ...input,
     target: {

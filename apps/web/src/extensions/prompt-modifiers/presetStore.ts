@@ -1,4 +1,7 @@
 import { msg } from "gt-react";
+import * as Cause from "effect/Cause";
+import { AsyncResult } from "effect/reactivity";
+import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
 import { m } from "../../i18n/messages";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
@@ -17,6 +20,7 @@ import {
 import { resolveStorage } from "../../lib/storage";
 import { promptModifiersEnabled } from "../forkExtensions";
 import { readForkExtensionGates } from "../serverGates";
+import { readPresetWorkspace } from "./parentProvider";
 import { serverEnvironment } from "../../state/server";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 
@@ -118,6 +122,30 @@ export function snapshotPreset(
   return preset?.revision === selection.revision ? { preset } : { error: "stale" };
 }
 
+function presetSelectionChanged(
+  environmentId: EnvironmentId,
+  target: ComposerThreadTarget,
+  pinned: ReturnType<typeof snapshotPreset>,
+) {
+  const current = snapshotPreset(environmentId, target);
+  return !!(
+    pinned.error ||
+    current.error ||
+    current.preset?.id !== pinned.preset?.id ||
+    current.preset?.revision !== pinned.preset?.revision
+  );
+}
+
+export function presetSelectionFailure(
+  environmentId: EnvironmentId,
+  target: ComposerThreadTarget,
+  pinned: ReturnType<typeof snapshotPreset>,
+): Extract<AtomCommandResult<never, unknown>, { _tag: "Failure" }> | null {
+  return presetSelectionChanged(environmentId, target, pinned)
+    ? AsyncResult.failure(Cause.die(new Error(presetSendError("stale"))))
+    : null;
+}
+
 type PresetSendError = "stale" | "unavailable" | "draft_changed" | "capabilities";
 type PresetSendSnapshot =
   | { preset: RunPreset | null; error?: undefined }
@@ -147,14 +175,15 @@ export async function snapshotPresetForSend(
 ): Promise<PresetSendSnapshot> {
   if (nativeControl || text.trimStart().startsWith("/")) return { preset: null };
   const snapshot = pinned;
-  if (snapshot.preset === null) return snapshot;
+  if (snapshot.preset === null)
+    return presetSelectionChanged(environmentId, target, snapshot) ? { error: "stale" } : snapshot;
   const draft = useComposerDraftStore.getState().getComposerDraft(target);
   const gates = await readForkExtensionGates(environmentId);
   if (useComposerDraftStore.getState().getComposerDraft(target) !== draft)
     return { error: "draft_changed" as const };
   if (gates._tag !== "Success") return { error: "unavailable" as const };
   if (!gates.value.promptModifiersEnabled) {
-    usePresetStore.getState().select(presetScope(environmentId, target), null);
+    clearEnvironmentPresets(environmentId);
     return { preset: null };
   }
   const current = snapshotPreset(environmentId, target);
@@ -168,6 +197,11 @@ export async function snapshotPresetForSend(
   if (!snapshot.preset) return snapshot;
 
   const providers = appAtomRegistry.get(serverEnvironment.providersValueAtom(environmentId)) ?? [];
-  const validated = validatePresetCapabilities(snapshot.preset, providers, parentInstanceId);
+  const validated = validatePresetCapabilities(
+    snapshot.preset,
+    providers,
+    parentInstanceId,
+    readPresetWorkspace(environmentId, target),
+  );
   return validated ? { preset: validated } : { error: "capabilities" };
 }
