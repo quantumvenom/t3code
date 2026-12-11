@@ -256,7 +256,7 @@ describe("fork extension boundaries", () => {
   it("makes the master switch authoritative while preserving independent feature gates", () => {
     expect(resolveForkExtensions({})).toEqual({
       tracesSurfaceEnabled: true,
-      promptModifiersEnabled: true,
+      promptModifiersEnabled: false,
     });
     expect(
       resolveForkExtensions({
@@ -265,7 +265,9 @@ describe("fork extension boundaries", () => {
         T3_FORK_PRESETS_ENABLED: "on",
       }),
     ).toEqual({ tracesSurfaceEnabled: false, promptModifiersEnabled: false });
-    expect(resolveForkExtensions({ T3_FORK_TRACES_ENABLED: "false" })).toEqual({
+    expect(
+      resolveForkExtensions({ T3_FORK_TRACES_ENABLED: "false", T3_FORK_PRESETS_ENABLED: "on" }),
+    ).toEqual({
       tracesSurfaceEnabled: false,
       promptModifiersEnabled: true,
     });

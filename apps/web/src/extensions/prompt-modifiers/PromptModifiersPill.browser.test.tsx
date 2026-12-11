@@ -9,6 +9,7 @@ import { readForkExtensionGates } from "../serverGates";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 const gateState = vi.hoisted(() => ({ failed: true, enabled: true }));
+vi.mock("../forkExtensions", () => ({ tracesSurfaceEnabled: true, promptModifiersEnabled: true }));
 vi.mock("../serverGates", () => ({
   readForkExtensionGates: vi.fn(),
   useForkExtensionGates: () => ({

@@ -23627,5 +23627,17 @@
   "19b5d94a256234ce": "Intern vom Modellanbieter gestartet",
   "87f5969b08c3c690": "Direkter Thread oder Durchgang in dieser Unterhaltung",
   "23e0bf9ccdb21980": ["Durchlauf #", ["ordinal"]],
-  "79b0864aa8274031": "Durchlauf"
+  "79b0864aa8274031": "Durchlauf",
+  "cf4f0707125c2acb": "Einstellungen für Traces",
+  "fbf5d7440d1aeff2": "Wähle aus, was in der Seitenleiste für diesen Thread angezeigt werden soll.",
+  "17b7b8647d3576fa": "Orchestrierung",
+  "f4ae06150782a44e": "Verlauf des Threads und der delegierten Aufgaben",
+  "160cfc9436e98369": "Lokale Datensätze",
+  "0539a0596776a818": "Karten prüfen und Notizen lokal speichern.",
+  "b9c86745b9b6a670": "Karten in diesem Arbeitsbereich prüfen.",
+  "254f2380919967d5": "Prime Traces",
+  "e8e47aa47f3ed89f": "Nicht konfiguriert",
+  "9146c0e9d7dfdf3b": "Freigegebene Prime Intellect-Läufe schreibgeschützt anzeigen.",
+  "e657d516d1d6e44f": "Konfiguriere Prime auf dem Server mit einem schreibgeschützten Schlüssel und freigegebenen Lauf-IDs.",
+  "745075064356f238": "Traces öffnen"
 }

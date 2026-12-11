@@ -3,9 +3,8 @@ import { type PrimeRunsPage, type PrimeTracesPage } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import type * as Schema from "effect/Schema";
 import { forkExtensions } from "../forkExtensions.ts";
-import { record, traceDetail } from "./traceRows.ts";
+import { record } from "./traceRows.ts";
 
 export interface PrimeConfiguration {
   readonly apiKey?: string | undefined;
@@ -23,6 +22,10 @@ export const allowedPrimeRuns = () =>
 
 const setup =
   "The host must enable T3_FORK_TRACES_PRIME_ENABLED=on, set T3_FORK_TRACES_PRIME_ALLOWED_RUNS and PRIME_API_KEY, and grant orchestration access. Local traces remain available.";
+const unavailable =
+  "Prime Traces could not be read. Check read permission, endpoint, and account enablement.";
+const invalidCursor = "Invalid Prime cursor.";
+const runsPerPage = 4;
 const maxBytes = 2 * 1024 * 1024;
 
 export class PrimeTransport extends Context.Service<
@@ -105,95 +108,132 @@ export const layer = (
         allowedPrimeRuns().length > 0 &&
         endpoint(configuration()) !== null;
       const read = Effect.fn("PrimeBridge.read")(function* (
-        kind: "runs" | "traces",
-        runId?: string,
+        runId: string,
+        kind: "run" | "traces",
         cursor?: string,
       ) {
-        if (!configured() || (runId !== undefined && !allowedPrimeRuns().includes(runId)))
-          return { items: [], next_cursor: null, diagnostic: setup };
         const config = configuration();
         const base = endpoint(config);
-        if (!base) return { items: [], next_cursor: null, diagnostic: setup };
-        if (cursor && cursor.length > 2048)
-          return { items: [], next_cursor: null, diagnostic: "Invalid Prime cursor." };
-        const url = new URL(`/api/v1/${kind}`, base);
-        url.searchParams.set("limit", "50");
-        if (runId) url.searchParams.set("run_id", runId);
-        else url.searchParams.set("run_ids", allowedPrimeRuns().join(","));
-        if (cursor) url.searchParams.set("cursor", cursor);
+        if (!configured() || !base || !allowedPrimeRuns().includes(runId))
+          return yield* Effect.fail(setup);
+        const url = new URL(
+          kind === "run" ? "/api/v1/runs/" + encodeURIComponent(runId) : "/api/v1/traces",
+          base,
+        );
+        if (kind === "traces") {
+          url.searchParams.set("limit", "50");
+          url.searchParams.set("run_id", runId);
+          if (cursor) url.searchParams.set("cursor", cursor);
+        }
         const headers: Record<string, string> = { Authorization: `Bearer ${config.apiKey}` };
         if (config.teamId) headers["X-Prime-Team-ID"] = config.teamId;
         return yield* Effect.tryPromise({
-          try: async (signal) => {
-            const result = record(await transport.get(url, headers, signal));
-            if (
-              !Array.isArray(result.items) ||
-              result.items.length > 50 ||
-              !(result.next_cursor === null || typeof result.next_cursor === "string")
-            )
-              throw new Error("Invalid Prime page");
-            if (
-              result.next_cursor === cursor ||
-              (typeof result.next_cursor === "string" && result.next_cursor.length > 2048)
-            )
-              throw new Error("Non-advancing Prime page");
-            return { items: result.items, next_cursor: result.next_cursor, diagnostic: null };
-          },
-          catch: () =>
-            "Prime Traces could not be read. Check read permission, endpoint, and account enablement.",
-        }).pipe(
-          Effect.catch((diagnostic) =>
-            Effect.succeed({ items: [] as Schema.Json[], next_cursor: null, diagnostic }),
-          ),
-        );
+          try: async (signal) => record(await transport.get(url, headers, signal)),
+          catch: () => unavailable,
+        });
       });
+
+      const runSummary = Effect.fn("PrimeBridge.runSummary")(function* (runId: string) {
+        const row = yield* read(runId, "run");
+        if (
+          row.run_id !== runId ||
+          typeof row.trace_count !== "number" ||
+          !Number.isSafeInteger(row.trace_count) ||
+          row.trace_count < 0
+        )
+          return yield* Effect.fail(unavailable);
+        return {
+          runId,
+          traceCount: row.trace_count,
+          models: Array.isArray(row.model_ids)
+            ? row.model_ids
+                .filter((model): model is string => typeof model === "string")
+                .slice(0, 20)
+            : [],
+          asOf: typeof row.last_trace_created_at === "string" ? row.last_trace_created_at : null,
+        };
+      });
+
       return PrimeBridge.of({
         configured,
         runs: Effect.fn("PrimeBridge.runs")(function* (cursor) {
-          const page = yield* read("runs", undefined, cursor);
+          const empty = { primeConfigured: configured(), items: [], nextCursor: null };
+          if (!empty.primeConfigured) return { ...empty, diagnostic: setup };
+          // Prime's run list cannot filter by ID. Page through the host allowlist instead.
+          const ids = [...new Set(allowedPrimeRuns())];
+          const offset = cursor === undefined ? 0 : Number(cursor);
+          if (
+            cursor !== undefined &&
+            (!Number.isSafeInteger(offset) ||
+              offset <= 0 ||
+              offset % runsPerPage !== 0 ||
+              offset >= ids.length ||
+              String(offset) !== cursor)
+          )
+            return { ...empty, diagnostic: invalidCursor };
+          const batch = ids.slice(offset, offset + runsPerPage);
+          const rows = yield* Effect.forEach(
+            batch,
+            (id) => runSummary(id).pipe(Effect.orElseSucceed(() => null)),
+            { concurrency: runsPerPage },
+          );
+          const items = rows.filter((row) => row !== null);
+          const next = offset + runsPerPage;
           return {
-            primeConfigured: configured(),
-            items: page.items.flatMap((value) => {
-              const row = record(value);
-              if (
-                typeof row.run_id !== "string" ||
-                !allowedPrimeRuns().includes(row.run_id) ||
-                !/^[A-Za-z0-9_-]{1,128}$/.test(row.run_id) ||
-                typeof row.trace_count !== "number"
-              )
-                return [];
-              return [
-                {
-                  runId: row.run_id,
-                  traceCount: row.trace_count,
-                  models: Array.isArray(row.model_ids)
-                    ? row.model_ids
-                        .filter((model): model is string => typeof model === "string")
-                        .slice(0, 20)
-                    : [],
-                  asOf:
-                    typeof row.last_trace_created_at === "string"
-                      ? row.last_trace_created_at
-                      : null,
-                },
-              ];
-            }),
-            nextCursor: page.next_cursor,
-            diagnostic: page.diagnostic,
+            primeConfigured: true,
+            items,
+            nextCursor: next < ids.length ? String(next) : null,
+            diagnostic: items.length === batch.length ? null : unavailable,
           };
         }),
         traces: Effect.fn("PrimeBridge.traces")(function* (runId, cursor) {
-          const page = yield* read("traces", runId, cursor);
+          const empty = { primeConfigured: configured(), items: [], nextCursor: null };
+          if (!empty.primeConfigured || !allowedPrimeRuns().includes(runId))
+            return { ...empty, diagnostic: setup };
+          if (cursor !== undefined && (!cursor || cursor.length > 2048))
+            return { ...empty, diagnostic: invalidCursor };
+          const page = yield* read(runId, "traces", cursor).pipe(Effect.orElseSucceed(() => null));
+          if (
+            !page ||
+            !Array.isArray(page.items) ||
+            page.items.length > 50 ||
+            !(
+              page.next_cursor === null ||
+              (typeof page.next_cursor === "string" &&
+                page.next_cursor.length > 0 &&
+                page.next_cursor.length <= 2048 &&
+                page.next_cursor !== cursor)
+            )
+          )
+            return { ...empty, diagnostic: unavailable };
+          const items = page.items.flatMap((value) => {
+            const row = record(value);
+            if (row.run_id !== runId || typeof row.trace_id !== "string" || !row.trace_id)
+              return [];
+            const snippet = [row.task_id, row.agent_name, record(row.model).id]
+              .filter((field): field is string => typeof field === "string" && !!field)
+              .join(" · ")
+              .slice(0, 240);
+            return [
+              {
+                id: row.trace_id,
+                trace_id: row.trace_id,
+                as_of: typeof row.created_at === "string" ? row.created_at : null,
+                snippet,
+                split: null,
+                competency: null,
+                action: null,
+                conflict: null,
+                overlay: null,
+                reviewRevision: null,
+              },
+            ];
+          });
           return {
-            primeConfigured: configured(),
-            items: page.items.flatMap((value) => {
-              const row = record(value);
-              return typeof row.trace_id === "string"
-                ? [traceDetail(value, row.trace_id, null).summary]
-                : [];
-            }),
+            primeConfigured: true,
+            items,
             nextCursor: page.next_cursor,
-            diagnostic: page.diagnostic,
+            diagnostic: items.length === page.items.length ? null : unavailable,
           };
         }),
       });

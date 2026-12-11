@@ -24,6 +24,7 @@ import { useComposerDraftStore } from "../../composerDraftStore";
 import { readForkExtensionGates } from "../serverGates";
 import { usePresetStore, presetScope, snapshotPresetForSend } from "./presetStore";
 import { presetProviders } from "@t3tools/shared/extensions/prompt-modifiers/fixtures.testkit";
+vi.mock("../forkExtensions", () => ({ tracesSurfaceEnabled: true, promptModifiersEnabled: true }));
 vi.mock("../../state/server", async () => {
   const { Atom } = await import("effect/reactivity");
   const { presetProviders } =

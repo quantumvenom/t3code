@@ -11,7 +11,7 @@ export function resolveForkExtensions(environment: ForkExtensionEnvironment) {
   const master = enabled(environment.T3_FORK_EXTENSIONS);
   return {
     tracesSurfaceEnabled: master && enabled(environment.T3_FORK_TRACES_ENABLED),
-    promptModifiersEnabled: master && enabled(environment.T3_FORK_PRESETS_ENABLED),
+    promptModifiersEnabled: master && environment.T3_FORK_PRESETS_ENABLED === "on",
   };
 }
 
@@ -19,7 +19,10 @@ export function forkExtensionDefines(environment: ForkExtensionEnvironment) {
   return Object.fromEntries(
     ["T3_FORK_EXTENSIONS", "T3_FORK_TRACES_ENABLED", "T3_FORK_PRESETS_ENABLED"].map((name) => [
       `import.meta.env.${name}`,
-      JSON.stringify(environment[name as keyof ForkExtensionEnvironment] ?? "on"),
+      JSON.stringify(
+        environment[name as keyof ForkExtensionEnvironment] ??
+          (name === "T3_FORK_PRESETS_ENABLED" ? "off" : "on"),
+      ),
     ]),
   );
 }

@@ -23557,5 +23557,17 @@
   "19b5d94a256234ce": "Iniciado internamente por el proveedor del modelo",
   "87f5969b08c3c690": "Hilo o turno directo en esta conversación",
   "23e0bf9ccdb21980": ["Ejecución #", ["ordinal"]],
-  "79b0864aa8274031": "Ejecución"
+  "79b0864aa8274031": "Ejecución",
+  "cf4f0707125c2acb": "Configuración de trazas",
+  "fbf5d7440d1aeff2": "Elige qué mostrar en el panel lateral de este hilo.",
+  "17b7b8647d3576fa": "Orquestación",
+  "f4ae06150782a44e": "Historial del hilo y de las tareas delegadas",
+  "160cfc9436e98369": "Conjuntos de datos de trabajo",
+  "0539a0596776a818": "Revisa tarjetas y guarda notas localmente.",
+  "b9c86745b9b6a670": "Revisa las tarjetas de este espacio de trabajo.",
+  "254f2380919967d5": "Prime Traces",
+  "e8e47aa47f3ed89f": "Sin configurar",
+  "9146c0e9d7dfdf3b": "Consulta las ejecuciones autorizadas de Prime Intellect en modo de solo lectura.",
+  "e657d516d1d6e44f": "Configura Prime en el servidor con una clave de solo lectura y los identificadores de las ejecuciones autorizadas.",
+  "745075064356f238": "Abrir trazas"
 }

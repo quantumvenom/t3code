@@ -23,6 +23,8 @@ import { recordTracesGate } from "../gateState";
 
 const state = vi.hoisted(() => ({
   workingReads: 0,
+  primeReady: false,
+  primeReads: 0,
   enabled: true,
   resolved: true,
   cardWrite: false,
@@ -54,9 +56,8 @@ vi.mock("../../state/threads", async () => {
   const family = Atom.make(AsyncResult.success({ threads: [], snapshotSequence: 0 }));
   return {
     environmentThreadShells: { threadShellAtom: () => Atom.make(null) },
-    useEnvironmentThread: () => {
+    useEnvironmentThread: (_environmentId: EnvironmentId, threadId: ThreadId) => {
       if (!state.nativeFixture) return { data: Option.none(), status: "live" };
-      const threadId = ThreadId.make("parent");
       const runId = RunId.make("run:thread:thread%3Aproject%3Aabc:ordinal:1");
       const userMessageId = MessageId.make("user-1");
       const started = DateTime.makeUnsafe("2026-12-11T16:16:13.800Z");
@@ -246,12 +247,29 @@ vi.mock("./workingTraces", async () => {
       }),
     ),
   );
+  const ready = Atom.make(
+    AsyncResult.success({
+      primeConfigured: true,
+      cardWrite: false,
+      workingRead: true,
+      version: 1,
+      tracesEnabled: true,
+    }),
+  );
   const prime = Atom.make(
     AsyncResult.success({
-      primeConfigured: false,
-      items: [],
+      primeConfigured: true,
+      items: [{ runId: "run_test", models: ["synthetic-model"], traceCount: 1, asOf: null }],
       nextCursor: null,
-      diagnostic: "Set PRIME_API_KEY on the owning environment.",
+      diagnostic: null,
+    }),
+  );
+  const remote = Atom.make(
+    AsyncResult.success({
+      primeConfigured: true,
+      items: [{ ...summary, trace_id: "remote-id", snippet: "synthetic-task" }],
+      nextCursor: null,
+      diagnostic: null,
     }),
   );
   return {
@@ -268,7 +286,7 @@ vi.mock("./workingTraces", async () => {
           : input.traceId === "row-2"
             ? secondDetail
             : detail,
-    capabilitiesQuery: () => capabilities[state.cardWrite ? 1 : 0],
+    capabilitiesQuery: () => (state.primeReady ? ready : capabilities[state.cardWrite ? 1 : 0]),
     saveLocalReview: async (_environmentId: unknown, input: TraceReviewSave) => {
       state.writes.push(input);
       return {
@@ -288,15 +306,24 @@ vi.mock("./workingTraces", async () => {
         },
       };
     },
-    primeRunsQuery: () => prime,
-    primeTracesQuery: () => prime,
+    primeRunsQuery: () => {
+      state.primeReads++;
+      return prime;
+    },
+    primeTracesQuery: () => remote,
   };
 });
 
-const ref = { environmentId: EnvironmentId.make("local"), threadId: ThreadId.make("parent") };
+let fixtureId = 0;
 function setup() {
+  const ref = {
+    environmentId: EnvironmentId.make("local"),
+    threadId: ThreadId.make("parent-" + ++fixtureId),
+  };
   Object.assign(state, {
     workingReads: 0,
+    primeReady: false,
+    primeReads: 0,
     enabled: true,
     resolved: true,
     cardWrite: false,
@@ -307,8 +334,9 @@ function setup() {
     writes: [],
   });
   useComposerDraftStore.getState().setPrompt(ref, "");
+  return ref;
 }
-function panelProps(): RightPanelTabsProps {
+function panelProps(ref: ReturnType<typeof setup>): RightPanelTabsProps {
   const noop = () => {};
   return {
     mode: "inline",
@@ -357,7 +385,7 @@ function panelProps(): RightPanelTabsProps {
 }
 
 it("keeps native discovery independent of working pointers and opens a read-only trace inspector", async () => {
-  setup();
+  const ref = setup();
   state.workingReads = 0;
   state.enabled = true;
   state.cardWrite = false;
@@ -379,13 +407,21 @@ it("keeps native discovery independent of working pointers and opens a read-only
       .getAttribute("href"),
   ).toContain("/dashboard/training/viewer/run_test/traces");
   await screen.getByRole("button", { name: "Prime Traces", exact: true }).click();
-  await expect
-    .element(screen.getByText("Set PRIME_API_KEY on the owning environment."))
-    .toBeVisible();
+  await expect.element(screen.getByText(/Configure Prime on the server/)).toBeVisible();
+  expect(state.primeReads).toBe(0);
+  state.primeReady = true;
+  await screen.getByRole("button", { name: "Working datasets" }).click();
+  await screen.getByRole("button", { name: "Prime Traces", exact: true }).click();
+  await screen.getByRole("button", { name: "View traces" }).click();
+  await expect.element(screen.getByText("synthetic-task")).toBeVisible();
+  expect(
+    screen.getByRole("link", { name: "Open in Prime Traces" }).element().getAttribute("href"),
+  ).toBe("https://app.primeintellect.ai/dashboard/training/viewer/run_test/traces");
+  expect(state.writes).toEqual([]);
 });
 
 it("reviews cards blind, stages a draft, navigates with scoped shortcuts and reloads conflicts", async () => {
-  setup();
+  const ref = setup();
   state.enabled = true;
   state.cardWrite = true;
   state.conflict = false;
@@ -455,7 +491,7 @@ it("reviews cards blind, stages a draft, navigates with scoped shortcuts and rel
 });
 
 it("keeps mixed-timeline outcomes out of the snippet and blind editor until Reveal", async () => {
-  setup();
+  const ref = setup();
   state.mixedTimeline = true;
   await using screen = await render(<TracesSurface threadRef={ref} />);
   await screen.getByRole("tab", { name: "Working & Prime Traces" }).click();
@@ -475,7 +511,7 @@ it("keeps mixed-timeline outcomes out of the snippet and blind editor until Reve
 });
 
 it("preserves unsent drafts until Append or Replace is explicitly chosen and never sends", async () => {
-  setup();
+  const ref = setup();
   useComposerDraftStore.getState().setPrompt(ref, "My unsent work");
   await using screen = await render(<TracesSurface threadRef={ref} />);
   await screen.getByRole("tab", { name: "Working & Prime Traces" }).click();
@@ -507,7 +543,7 @@ it("preserves unsent drafts until Append or Replace is explicitly chosen and nev
 });
 
 it("advances after approval leaves Pending, preserving next/previous navigation and empty state", async () => {
-  setup();
+  const ref = setup();
   state.cardWrite = true;
   state.extraCard = true;
   await using screen = await render(<TracesSurface threadRef={ref} />);
@@ -534,10 +570,10 @@ it("advances after approval leaves Pending, preserving next/previous navigation 
 });
 
 it("opens the same singleton from the empty launcher and populated plus menu", async () => {
-  setup();
+  const ref = setup();
   recordTracesGate(ref.environmentId, true);
   useRightPanelStore.setState({ byThreadKey: {} });
-  const props = panelProps();
+  const props = panelProps(ref);
   await using screen = await render(<RightPanelTabs {...props} />);
   await userEvent.keyboard("r");
   expect(useRightPanelStore.getState().byThreadKey).toMatchObject({
@@ -564,7 +600,7 @@ it("opens the same singleton from the empty launcher and populated plus menu", a
 });
 
 it("drops a persisted surface when its server disables the extension", async () => {
-  setup();
+  const ref = setup();
   recordTracesGate(ref.environmentId, true);
   state.enabled = false;
   useRightPanelStore.setState({ byThreadKey: {} });
@@ -580,7 +616,7 @@ it("drops a persisted surface when its server disables the extension", async () 
 });
 
 it("retains a mounted cold Traces tab until an authoritative response and renders after enable", async () => {
-  setup();
+  const ref = setup();
   state.resolved = false;
   state.enabled = false;
   const key = scopedThreadKey(ref);
@@ -641,7 +677,7 @@ it("shows an explicit empty-state prompt on an unsent draft without reading work
 });
 
 it("renders human-readable run prompts, friendly dates, model names with icons, and reviewer tags", async () => {
-  setup();
+  const ref = setup();
   state.nativeFixture = true;
   await using screen = await render(<TracesSurface threadRef={ref} />);
   await expect.element(screen.getByText("Create a quick multiple-choice quiz")).toBeVisible();

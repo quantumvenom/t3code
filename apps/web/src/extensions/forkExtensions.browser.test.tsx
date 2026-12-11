@@ -3,6 +3,7 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { PROCUREMENT_ORCHESTRATOR } from "@t3tools/shared/extensions/prompt-modifiers/presetSchema";
 import { applyPreset } from "@t3tools/shared/extensions/prompt-modifiers/applyPreset";
 import { expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
 import { render } from "../../test/render";
 import { SidebarProvider, SidebarMenu } from "../components/ui/sidebar";
 import { useRightPanelStore, migratePersistedRightPanelState } from "../rightPanelStore";
@@ -21,6 +22,19 @@ import {
 } from "../components/settings/KeybindingsSettings.logic";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 
+vi.mock("./traces-surface/workingTraces", async () => {
+  const { Atom, AsyncResult } = await import("effect/reactivity");
+  const query = Atom.make(
+    AsyncResult.success({
+      primeConfigured: false,
+      cardWrite: false,
+      workingRead: true,
+      version: 1,
+      tracesEnabled: true,
+    }),
+  );
+  return { capabilitiesQuery: () => query };
+});
 vi.mock("../hooks/useShownThreadRouteTarget", () => ({
   useShownThreadRouteTarget: () => ({
     shownTarget: { kind: "server", threadRef: { environmentId: "local", threadId: "thread" } },
@@ -62,7 +76,7 @@ vi.mock("../state/threads", async () => {
 
 it("honors startup build flags in the footer, launchers, persisted tabs and native send bytes", async () => {
   const expectedTraces = import.meta.env.VITE_FORK_EXPECT_TRACES !== "false";
-  const expectedPresets = import.meta.env.VITE_FORK_EXPECT_PRESETS !== "false";
+  const expectedPresets = import.meta.env.VITE_FORK_EXPECT_PRESETS === "true";
   expect({ tracesSurfaceEnabled, promptModifiersEnabled }).toEqual({
     tracesSurfaceEnabled: expectedTraces,
     promptModifiersEnabled: expectedPresets,
@@ -92,7 +106,28 @@ it("honors startup build flags in the footer, launchers, persisted tabs and nati
   expect(tracesLauncherActions(() => openTraces(target))).toHaveLength(
     tracesSurfaceEnabled ? 1 : 0,
   );
-  openTraces(target);
+  if (tracesSurfaceEnabled) {
+    const trigger = screen.getByRole("button", { name: /^Traces/ });
+    await trigger.click();
+    const dialog = page.getByRole("dialog", { name: "Traces settings" });
+    await expect.element(dialog).toBeVisible();
+    await dialog.getByRole("radio", { name: /Prime Traces/ }).click();
+    await expect.element(dialog.getByText(/Configure Prime/)).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
+    expect(useRightPanelStore.getState().byThreadKey).toEqual({});
+    await trigger.click();
+    await expect.element(dialog.getByRole("radio", { name: /Orchestration/ })).toBeChecked();
+    await dialog.getByRole("radio", { name: /Prime Traces/ }).click();
+    await dialog.getByRole("button", { name: "Open traces" }).click();
+    await expect.element(dialog).not.toBeInTheDocument();
+    await screen.rerender(<TracesSurface threadRef={target} />);
+    await expect.element(screen.getByText(/Configure Prime/)).toBeVisible();
+    await screen.rerender(
+      <TracesSurface threadRef={{ ...target, threadId: ThreadId.make("unrelated") }} />,
+    );
+    await expect.element(screen.getByText("No orchestration records yet.")).toBeVisible();
+  } else openTraces(target);
   expect(
     Object.values(useRightPanelStore.getState().byThreadKey).flatMap((thread) => thread.surfaces),
   ).toHaveLength(tracesSurfaceEnabled ? 1 : 0);

@@ -23565,5 +23565,17 @@
   "19b5d94a256234ce": "Iniciado internamente pelo provedor do modelo",
   "87f5969b08c3c690": "Thread ou turno direto nesta conversa",
   "23e0bf9ccdb21980": ["Execução #", ["ordinal"]],
-  "79b0864aa8274031": "Execução"
+  "79b0864aa8274031": "Execução",
+  "cf4f0707125c2acb": "Configurações de rastreamento",
+  "fbf5d7440d1aeff2": "Escolha o que mostrar no painel lateral desta conversa.",
+  "17b7b8647d3576fa": "Orquestração",
+  "f4ae06150782a44e": "Histórico da conversa e das tarefas delegadas",
+  "160cfc9436e98369": "Conjuntos de dados de trabalho",
+  "0539a0596776a818": "Revise os cartões e salve as anotações localmente.",
+  "b9c86745b9b6a670": "Revise os cartões deste espaço de trabalho.",
+  "254f2380919967d5": "Prime Traces",
+  "e8e47aa47f3ed89f": "Não configurado",
+  "9146c0e9d7dfdf3b": "Veja as execuções aprovadas do Prime Intellect em modo somente leitura.",
+  "e657d516d1d6e44f": "Configure o Prime no servidor com uma chave somente leitura e os IDs das execuções aprovadas.",
+  "745075064356f238": "Abrir rastreamentos"
 }

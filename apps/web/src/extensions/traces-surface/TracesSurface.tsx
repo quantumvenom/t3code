@@ -15,13 +15,8 @@ import { useForkExtensionGates } from "../serverGates";
 import { Button } from "../../components/ui/button";
 import { Badge } from "../../components/ui/badge";
 import { SharedTooltipTrigger } from "../../components/ui/shared-tooltip";
-import {
-  Select,
-  SelectTrigger,
-  SelectValue,
-  SelectPopup,
-  SelectItem,
-} from "../../components/ui/select";
+import { DatasetPicker, PrimeSetup } from "./TraceSettings";
+import { useTraceView } from "./traceView";
 import { serverEnvironment } from "../../state/server";
 import { environmentThreadShells, threadFamilies, useEnvironmentThread } from "../../state/threads";
 import { useComposerDraftStore } from "../../composerDraftStore";
@@ -343,29 +338,44 @@ function TraceList({
           <T>No traces in this page.</T>
         </p>
       )}
-      {page.items.map((trace) => (
-        <button
-          key={trace.id}
-          type="button"
-          onClick={() => onSelect?.(trace.id)}
-          aria-pressed={selected === trace.id}
-          className="w-full space-y-1 rounded-md border border-transparent p-2 text-left hover:bg-accent aria-pressed:border-border aria-pressed:bg-accent"
-        >
-          <div className="flex flex-wrap items-center gap-1">
-            <span className="mr-1 break-all font-mono text-xs">{trace.trace_id}</span>
-            {onSelect && <ReviewStatusBadge status={trace.overlay?.status ?? "pending"} />}
-            {[trace.split, trace.competency, trace.action, trace.conflict]
-              .filter((value) => value !== null)
-              .map((value) => (
-                <Badge key={value} variant="outline">
-                  {value}
-                </Badge>
-              ))}
-          </div>
-          <p className="line-clamp-2 text-xs text-muted-foreground">{trace.snippet}</p>
-          {trace.as_of && <p className="text-3xs text-muted-foreground">{trace.as_of}</p>}
-        </button>
-      ))}
+      {page.items.map((trace) => {
+        if (!onSelect)
+          return (
+            <article
+              className="space-y-1 rounded-md border border-border p-3 text-xs"
+              key={trace.id}
+            >
+              <p className="break-words font-medium">{trace.snippet || trace.trace_id}</p>
+              {trace.snippet && (
+                <p className="break-all font-mono text-muted-foreground">{trace.trace_id}</p>
+              )}
+              {trace.as_of && <TimestampLabel iso={trace.as_of} />}
+            </article>
+          );
+        return (
+          <button
+            key={trace.id}
+            type="button"
+            onClick={() => onSelect(trace.id)}
+            aria-pressed={selected === trace.id}
+            className="w-full space-y-1 rounded-md border border-transparent p-2 text-left hover:bg-accent aria-pressed:border-border aria-pressed:bg-accent"
+          >
+            <div className="flex flex-wrap items-center gap-1">
+              <span className="mr-1 break-all font-mono text-xs">{trace.trace_id}</span>
+              <ReviewStatusBadge status={trace.overlay?.status ?? "pending"} />
+              {[trace.split, trace.competency, trace.action, trace.conflict]
+                .filter((value) => value !== null)
+                .map((value) => (
+                  <Badge key={value} variant="outline">
+                    {value}
+                  </Badge>
+                ))}
+            </div>
+            <p className="line-clamp-2 text-xs text-muted-foreground">{trace.snippet}</p>
+            {trace.as_of && <p className="text-3xs text-muted-foreground">{trace.as_of}</p>}
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -511,39 +521,27 @@ function WorkingDataset({
 }
 
 function Working({ threadRef }: { threadRef: ScopedThreadRef }) {
-  const gt = useGT();
+  const [view, setView] = useTraceView(threadRef);
   const result = useAtomValue(
     resolutionQuery({
       environmentId: threadRef.environmentId,
       input: { threadId: threadRef.threadId },
     }),
   );
-  const [selection, setSelection] = useState<string | null>(null);
+
   if (!AsyncResult.isSuccess(result)) return <ReadState failed={AsyncResult.isFailure(result)} />;
   const resolution = result.value;
   const source = resolution.sources.find(
-    (entry) => entry.name === (selection ?? resolution.active),
+    (entry) => entry.name === (view.dataset ?? resolution.active),
   );
   return (
     <>
       <div className="space-y-2 border-b border-border p-3">
-        <Select value={source?.name ?? null} onValueChange={setSelection}>
-          <SelectTrigger size="compact" aria-label={gt`Trace dataset`}>
-            <SelectValue placeholder={gt`Select dataset`} />
-          </SelectTrigger>
-          <SelectPopup>
-            {resolution.sources.map((entry) => (
-              <SelectItem key={entry.sourceId} value={entry.name}>
-                {entry.name}
-              </SelectItem>
-            ))}
-          </SelectPopup>
-        </Select>
-        {resolution.diagnostic && (
-          <p className="text-xs text-muted-foreground" role="status">
-            {resolution.diagnostic}
-          </p>
-        )}
+        <DatasetPicker
+          resolution={resolution}
+          selection={view.dataset}
+          onChange={(dataset) => setView({ ...view, dataset })}
+        />
       </div>
       {source && <WorkingDataset key={source.sourceId} threadRef={threadRef} source={source} />}
     </>
@@ -551,7 +549,8 @@ function Working({ threadRef }: { threadRef: ScopedThreadRef }) {
 }
 
 function PrimeRunTraces({ threadRef, runId }: { threadRef: ScopedThreadRef; runId: string }) {
-  const [cursor, setCursor] = useState<string>();
+  const [cursors, setCursors] = useState<string[]>([]);
+  const cursor = cursors.at(-1);
   const result = useAtomValue(
     primeTracesQuery({
       environmentId: threadRef.environmentId,
@@ -572,12 +571,22 @@ function PrimeRunTraces({ threadRef, runId }: { threadRef: ScopedThreadRef; runI
         </a>
       </div>
       <TraceList page={result.value} />
-      <div className="px-4">
+      <div className="flex gap-2 px-4">
+        <Button
+          size="xs"
+          variant="ghost"
+          disabled={!cursors.length}
+          onClick={() => setCursors(cursors.slice(0, -1))}
+        >
+          <T>Previous</T>
+        </Button>
         <Button
           size="xs"
           variant="ghost"
           disabled={!result.value.nextCursor}
-          onClick={() => setCursor(result.value.nextCursor ?? undefined)}
+          onClick={() => {
+            if (result.value.nextCursor) setCursors([...cursors, result.value.nextCursor]);
+          }}
         >
           <T>Next</T>
         </Button>
@@ -587,7 +596,23 @@ function PrimeRunTraces({ threadRef, runId }: { threadRef: ScopedThreadRef; runI
 }
 
 function Prime({ threadRef }: { threadRef: ScopedThreadRef }) {
-  const [cursor, setCursor] = useState<string>();
+  const result = useAtomValue(
+    capabilitiesQuery({ environmentId: threadRef.environmentId, input: {} }),
+  );
+  if (AsyncResult.isSuccess(result) && !result.value.primeConfigured)
+    return (
+      <div className="p-4">
+        <PrimeSetup />
+      </div>
+    );
+  if (AsyncResult.isInitial(result)) return <ReadState failed={false} />;
+  return <PrimeRuns threadRef={threadRef} />;
+}
+
+function PrimeRuns({ threadRef }: { threadRef: ScopedThreadRef }) {
+  const gt = useGT();
+  const [cursors, setCursors] = useState<string[]>([]);
+  const cursor = cursors.at(-1);
   const [runId, setRunId] = useState<string>();
   const result = useAtomValue(
     primeRunsQuery({ environmentId: threadRef.environmentId, input: cursor ? { cursor } : {} }),
@@ -608,17 +633,37 @@ function Prime({ threadRef }: { threadRef: ScopedThreadRef }) {
           <div className="min-w-0 text-xs">
             <p className="break-all font-mono">{run.runId}</p>
             <p className="text-muted-foreground">{run.models.join(" · ")}</p>
+            <p className="text-muted-foreground">
+              {gt`Traces`} · {run.traceCount}
+            </p>
           </div>
           <Button size="xs" variant="ghost" onClick={() => setRunId(run.runId)}>
             <T>View traces</T>
           </Button>
         </div>
       ))}
+      {cursors.length > 0 && (
+        <Button
+          size="xs"
+          variant="ghost"
+          onClick={() => {
+            setRunId(undefined);
+            setCursors(cursors.slice(0, -1));
+          }}
+        >
+          <T>Previous</T>
+        </Button>
+      )}
       {result.value.nextCursor && (
         <Button
           size="xs"
           variant="ghost"
-          onClick={() => setCursor(result.value.nextCursor ?? undefined)}
+          onClick={() => {
+            if (result.value.nextCursor) {
+              setRunId(undefined);
+              setCursors([...cursors, result.value.nextCursor]);
+            }
+          }}
         >
           <T>Next runs</T>
         </Button>
@@ -630,8 +675,7 @@ function Prime({ threadRef }: { threadRef: ScopedThreadRef }) {
 
 export default function TracesSurface({ threadRef }: { threadRef: ScopedThreadRef }) {
   const gt = useGT();
-  const [prong, setProng] = useState<"native" | "working">("native");
-  const [workingView, setWorkingView] = useState<"local" | "prime">("local");
+  const [view, setView] = useTraceView(threadRef);
   const gates = useForkExtensionGates(threadRef.environmentId);
   const isDraft = useComposerDraftStore((state) => state.getDraftSessionByRef(threadRef) !== null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- removes a persisted surface only after an authoritative disable or build cutoff.
@@ -658,45 +702,45 @@ export default function TracesSurface({ threadRef }: { threadRef: ScopedThreadRe
       >
         <Button
           role="tab"
-          aria-selected={prong === "native"}
+          aria-selected={view.source === "native"}
           size="sm"
-          variant={prong === "native" ? "secondary" : "ghost"}
-          onClick={() => setProng("native")}
+          variant={view.source === "native" ? "secondary" : "ghost"}
+          onClick={() => setView({ ...view, source: "native" })}
         >
           <T>Orchestration</T>
         </Button>
         <Button
           role="tab"
-          aria-selected={prong === "working"}
+          aria-selected={view.source !== "native"}
           size="sm"
-          variant={prong === "working" ? "secondary" : "ghost"}
-          onClick={() => setProng("working")}
+          variant={view.source !== "native" ? "secondary" : "ghost"}
+          onClick={() => setView({ ...view, source: view.source === "prime" ? "prime" : "local" })}
         >
           <T>Working &amp; Prime Traces</T>
         </Button>
       </div>
       <div className="min-h-0 flex-1 overflow-auto" role="tabpanel">
-        {prong === "native" ? (
+        {view.source === "native" ? (
           <Orchestration threadRef={threadRef} />
         ) : (
           <>
             <div className="flex gap-1 px-3 pt-2">
               <Button
                 size="xs"
-                variant={workingView === "local" ? "secondary" : "ghost"}
-                onClick={() => setWorkingView("local")}
+                variant={view.source === "local" ? "secondary" : "ghost"}
+                onClick={() => setView({ ...view, source: "local" })}
               >
                 <T>Working datasets</T>
               </Button>
               <Button
                 size="xs"
-                variant={workingView === "prime" ? "secondary" : "ghost"}
-                onClick={() => setWorkingView("prime")}
+                variant={view.source === "prime" ? "secondary" : "ghost"}
+                onClick={() => setView({ ...view, source: "prime" })}
               >
                 <T>Prime Traces</T>
               </Button>
             </div>
-            {workingView === "local" ? (
+            {view.source === "local" ? (
               <Working threadRef={threadRef} />
             ) : (
               <Prime threadRef={threadRef} />

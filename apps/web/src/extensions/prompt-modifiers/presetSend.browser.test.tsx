@@ -56,6 +56,7 @@ function acceptAttachmentUploads(): Disposable {
 }
 
 // Exercise the real client services against the in-process fixture transport.
+vi.mock("../forkExtensions", () => ({ tracesSurfaceEnabled: true, promptModifiersEnabled: true }));
 vi.mock(
   "../../../../../packages/client-runtime/src/connection/driver.ts",
   async (importOriginal) => {

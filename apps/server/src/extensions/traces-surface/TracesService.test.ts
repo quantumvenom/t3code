@@ -1236,22 +1236,30 @@ describe("Prime read bridge", () => {
         const transport = Layer.succeed(PrimeBridge.PrimeTransport, {
           get: async (url, headers) => {
             calls.push({ url: url.toString(), headers });
-            return url.pathname === "/api/v1/runs"
-              ? {
-                  items: [
-                    {
-                      run_id: "run_test",
-                      trace_count: 2,
-                      model_ids: ["synthetic"],
-                      last_trace_created_at: "2026-12-01T00:00:00Z",
-                    },
-                  ],
-                  next_cursor: "next",
-                }
-              : {
-                  items: [{ trace_id: "trace_test", created_at: "2026-12-01T00:00:00Z" }],
-                  next_cursor: null,
-                };
+            if (url.pathname.startsWith("/api/v1/runs/")) {
+              return {
+                run_id: url.pathname.split("/").at(-1),
+                trace_count: 2,
+                model_ids: ["synthetic"],
+                last_trace_created_at: "2026-12-01T00:00:00Z",
+              };
+            }
+            return {
+              items: [
+                {
+                  trace_id: "trace_test",
+                  run_id: "run_test",
+                  task_id: "po-review",
+                  agent_name: "worker",
+                  model: { id: "synthetic" },
+                  created_at: "2026-12-01T00:00:00Z",
+                  context: { note: "private context" },
+                },
+                { trace_id: "unrelated", run_id: "other" },
+                { trace_id: "unattributed" },
+              ],
+              next_cursor: "next",
+            };
           },
         });
         const run = <A>(
@@ -1279,9 +1287,14 @@ describe("Prime read bridge", () => {
         const runs = yield* run(config, (bridge) => bridge.runs());
         expect(runs.items[0]).toMatchObject({ runId: "run_test", traceCount: 2 });
         expect(JSON.stringify(runs)).not.toContain(config.apiKey);
-        yield* run(config, (bridge) => bridge.traces("run_test", "cursor"));
+        const traces = yield* run(config, (bridge) => bridge.traces("run_test", "cursor"));
+        expect(traces.items).toMatchObject([
+          { trace_id: "trace_test", snippet: "po-review · worker · synthetic" },
+        ]);
+        expect(traces.nextCursor).toBe("next");
+        expect(JSON.stringify(traces)).not.toContain("private context");
         expect(calls.map((call) => new URL(call.url).pathname)).toEqual([
-          "/api/v1/runs",
+          "/api/v1/runs/run_test",
           "/api/v1/traces",
         ]);
         expect(new URL(calls[1]!.url).searchParams.get("run_id")).toBe("run_test");
@@ -1289,6 +1302,20 @@ describe("Prime read bridge", () => {
           Authorization: "Bearer synthetic-secret",
           "X-Prime-Team-ID": "synthetic-team",
         });
+        expect(new URL(calls[1]!.url).searchParams.get("cursor")).toBe("cursor");
+        expect((yield* run(config, (bridge) => bridge.traces("not_allowed"))).items).toEqual([]);
+        expect((yield* run(config, (bridge) => bridge.runs("invalid"))).items).toEqual([]);
+        expect(calls).toHaveLength(2);
+        expect((yield* run(config, (bridge) => bridge.traces("run_test", "next"))).items).toEqual(
+          [],
+        );
+        vi.stubEnv("T3_FORK_TRACES_PRIME_ALLOWED_RUNS", "a,b,c,d,e,e");
+        const first = yield* run(config, (bridge) => bridge.runs());
+        expect(first.items.map((row) => row.runId)).toEqual(["a", "b", "c", "d"]);
+        expect(first.nextCursor).toBe("4");
+        const second = yield* run(config, (bridge) => bridge.runs(first.nextCursor!));
+        expect(second.items.map((row) => row.runId)).toEqual(["e"]);
+        expect(second.nextCursor).toBeNull();
       }),
   );
 
