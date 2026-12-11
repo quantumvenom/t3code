@@ -17,6 +17,7 @@ export function traceDetail(value: Schema.Json, id: string, provenance: Schema.J
   const row = record(value);
   const meta = record(row.metadata);
   const decision = record(row.decision);
+  const task = record(row.task);
   const source =
     row.pre_reply_observations ??
     row.observations ??
@@ -28,9 +29,16 @@ export function traceDetail(value: Schema.Json, id: string, provenance: Schema.J
     id,
     trace_id: label(row.trace_id ?? row.id) ?? id,
     split: label(row.split ?? meta.split),
-    competency: label(row.competency ?? meta.competency),
-    action: label(row.action ?? decision.action ?? meta.action),
-    conflict: label(row.conflict ?? meta.conflict),
+    competency: label(row.competency ?? task.competency ?? meta.competency),
+    action: label(row.action ?? decision.proposed_action ?? decision.action ?? meta.action),
+    conflict:
+      label(row.conflict ?? meta.conflict) ??
+      (Array.isArray(decision.conflicting_fields)
+        ? decision.conflicting_fields
+            .map((field) => (typeof field === "string" ? field : JSON.stringify(field)))
+            .join(", ")
+            .slice(0, 256) || null
+        : null),
     as_of: label(row.as_of ?? row.created_at ?? meta.as_of),
     snippet: (typeof source === "string" ? source : JSON.stringify(source)).slice(0, 240),
   };

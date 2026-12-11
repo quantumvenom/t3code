@@ -12,6 +12,7 @@ import {
   EnvironmentAuthenticatedPrincipal,
   EnvironmentHttpApi,
   ThreadId,
+  ProjectId,
   TraceResolution,
   TracePage,
 } from "@t3tools/contracts";
@@ -58,23 +59,44 @@ it.effect("fails closed at the HTTP boundary and exposes no card or pointer writ
     let projectExists = true;
     let scopes = new Set<AuthEnvironmentScope>(["filesystem:read", "orchestration:read"]);
     const shell = liveThreadShell(threadId);
+    const otherWorkspace = yield* Effect.acquireRelease(
+      Effect.promise(() => NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "traces-http-other-"))),
+      (path) => Effect.promise(() => NodeFSP.rm(path, { recursive: true, force: true })),
+    );
+    yield* Effect.promise(async () => {
+      await NodeFSP.mkdir(NodePath.join(otherWorkspace, ".t3"));
+      await NodeFSP.mkdir(NodePath.join(otherWorkspace, "data"));
+      await NodeFSP.writeFile(
+        NodePath.join(otherWorkspace, ".t3/trace-pointers.json"),
+        registry("./data"),
+      );
+      await NodeFSP.writeFile(
+        NodePath.join(otherWorkspace, "data/cards.jsonl"),
+        '{"trace_id":"other-workspace"}\n',
+      );
+    });
+    const otherShell = {
+      ...liveThreadShell(ThreadId.make("other")),
+      projectId: ProjectId.make("other-project"),
+    };
     const routes = HttpApiBuilder.layer(TracesTestApi).pipe(
       Layer.provide(TracesHttp.layer),
       Layer.provide(
         Layer.mock(ThreadManagement.ThreadManagementService)({
-          getThreadShell: (id) => Effect.succeed(id === threadId ? shell : null),
+          getThreadShell: (id) =>
+            Effect.succeed(id === threadId ? shell : id === otherShell.id ? otherShell : null),
         }),
       ),
       Layer.provide(
         Layer.mock(ProjectStore.ProjectStoreV2)({
-          get: () =>
+          get: (id) =>
             Effect.succeed(
               projectExists
                 ? Option.some({
                     projectId: shell.projectId,
                     title: "Fixture",
                     hasCustomTitle: false,
-                    workspaceRoot: workspace,
+                    workspaceRoot: id === otherShell.projectId ? otherWorkspace : workspace,
                     defaultModelSelection: null,
                     defaultThreadEnvMode: null,
                     autoPull: false,
@@ -136,6 +158,33 @@ it.effect("fails closed at the HTTP boundary and exposes no card or pointer writ
     expect(page.items).toHaveLength(1);
     expect((yield* call("resolve", "POST", "{bad")).status).toBe(400);
     expect((yield* call("resolve", "POST", '{"workspace":"/forged"}')).status).toBe(400);
+    const forgedWorkspace = resolution(
+      yield* json(
+        yield* call("resolve", "POST", JSON.stringify({ threadId, workspace: otherWorkspace })),
+      ),
+    );
+    expect(forgedWorkspace.sources[0]!.sourceId).toBe(source);
+    const otherSource = resolution(
+      yield* json(yield* call("resolve", "POST", '{"threadId":"other"}')),
+    ).sources[0]!.sourceId;
+    expect(otherSource).not.toBe(source);
+    expect((yield* call(`sources/${source}/traces?threadId=other`)).status).toBe(503);
+    expect((yield* call(`sources/${otherSource}/traces?threadId=known`)).status).toBe(503);
+    expect(
+      tracePage(yield* json(yield* call(`sources/${otherSource}/traces?threadId=other`))).items[0]
+        ?.trace_id,
+    ).toBe("other-workspace");
+    vi.stubEnv("PRIME_API_KEY", "synthetic");
+    vi.stubEnv("T3_FORK_TRACES_PRIME_ENABLED", "off");
+    expect((yield* call("prime/runs")).status).toBe(503);
+    vi.stubEnv("T3_FORK_TRACES_PRIME_ENABLED", "on");
+    vi.stubEnv("T3_FORK_TRACES_PRIME_ALLOWED_RUNS", "run_approved");
+    scopes = new Set(["filesystem:read"]);
+    expect((yield* call("prime/runs")).status).toBe(403);
+    scopes = new Set(["filesystem:read", "orchestration:operate"]);
+    expect((yield* call("prime/runs/run_other/traces")).status).toBe(403);
+    expect(network).not.toHaveBeenCalled();
+    scopes = new Set(["filesystem:read", "orchestration:read"]);
     for (const id of ["missing", "../../outside"]) {
       expect((yield* call("resolve", "POST", JSON.stringify({ threadId: id }))).status).toBe(503);
     }

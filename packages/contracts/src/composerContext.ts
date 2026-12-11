@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema";
+import { ForkRunPreset } from "./extensions/prompt-modifiers/contracts.ts";
 
 import { SnapShotSource } from "./chatAttachment.ts";
 
@@ -329,6 +330,7 @@ export type GuestMessageAttribution = typeof GuestMessageAttribution.Type;
 
 /** Structured context riding on a user message. Undecodable records are dropped, not fatal. */
 export const OrchestrationMessageContext = Schema.Struct({
+  forkRunPreset: Schema.optional(ForkRunPreset),
   version: Schema.Literal(1),
   guest: Schema.optional(GuestMessageAttribution),
   records: Schema.Array(Schema.Unknown)

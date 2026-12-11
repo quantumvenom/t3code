@@ -1,5 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - real temporary filesystem fixtures and boundary transport fakes.
 import * as NodeFSP from "node:fs/promises";
+import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
 import { describe, expect, vi } from "vite-plus/test";
@@ -8,6 +10,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as TracesService from "./TracesService.ts";
 import * as PrimeBridge from "./primeBridge.ts";
+import { traceDetail } from "./traceRows.ts";
 
 const fixture = Effect.acquireRelease(
   Effect.promise(async () => {
@@ -116,6 +119,8 @@ describe("working trace read boundary", () => {
             escape: { root: "./escape" },
             traversal: { root: "../outside" },
             absolute: { root: NodePath.join(workspace, "curated") },
+            external: { root: outside },
+            share: { root: "\\\\unapproved-host\\share" },
           },
         }),
       );
@@ -124,6 +129,8 @@ describe("working trace read boundary", () => {
         ["escape", "forbidden"],
         ["traversal", "forbidden"],
         ["absolute", "ready"],
+        ["external", "forbidden"],
+        ["share", "forbidden"],
       ]);
       const source = resolved.sources[2]!.sourceId;
       const forged = Buffer.from(JSON.stringify(["../outside.jsonl", 0, 10, "hash"])).toString(
@@ -141,6 +148,121 @@ describe("working trace read boundary", () => {
           service((traces) => traces.detail(workspace, source, page.items[0]!.id)),
         ),
       ).toMatchObject({ reason: "unavailable" });
+    }),
+  );
+
+  it.effect(
+    "checks independent host authorization before I/O and never inspects inactive entries",
+    () =>
+      Effect.gen(function* () {
+        const workspace = yield* fixture;
+        const outside = yield* fixture;
+        const pointer = NodePath.join(workspace, ".t3/trace-pointers.json");
+        yield* write(
+          pointer,
+          JSON.stringify({
+            version: 1,
+            active: "data",
+            datasets: {
+              data: { root: "./curated" },
+              inactive: { root: "./not-inspected" },
+              external: { root: outside },
+            },
+          }),
+        );
+        using _restoreExports = { [Symbol.dispose]: NodeModule.syncBuiltinESMExports };
+        using realpath = vi.spyOn(NodeFS.promises, "realpath");
+        NodeModule.syncBuiltinESMExports();
+        const first = yield* service((traces) => traces.resolve(workspace));
+        expect(first.sources[2]?.status).toBe("forbidden");
+        expect(
+          realpath.mock.calls.some(
+            ([path]) => String(path).includes("not-inspected") || String(path) === outside,
+          ),
+        ).toBe(false);
+        vi.stubEnv("T3_FORK_TRACES_ALLOWED_ROOTS", JSON.stringify([outside]));
+        try {
+          yield* write(NodePath.join(outside, "curated/allowed.jsonl"), '{"prompt":"approved"}\n');
+          yield* write(
+            pointer,
+            JSON.stringify({
+              version: 1,
+              active: "external",
+              datasets: { external: { root: NodePath.join(outside, "curated") } },
+            }),
+          );
+          const approved = yield* service((traces) => traces.resolve(workspace));
+          expect(
+            (yield* service((traces) => traces.list(workspace, approved.sources[0]!.sourceId)))
+              .items,
+          ).toHaveLength(1);
+        } finally {
+          vi.unstubAllEnvs();
+        }
+      }),
+  );
+
+  it.effect("rejects a different open handle even when the canonical pathname is unchanged", () =>
+    Effect.gen(function* () {
+      const workspace = yield* fixture;
+      const file = NodePath.join(workspace, "curated/card.jsonl");
+      const other = NodePath.join(workspace, "curated/other.jsonl");
+      yield* write(file, '{"prompt":"authorized"}\n');
+      yield* write(other, '{"prompt":"other-file"}\n');
+      const resolved = yield* service((traces) => traces.resolve(workspace));
+      const open = NodeFS.promises.open;
+      using _restoreExports = { [Symbol.dispose]: NodeModule.syncBuiltinESMExports };
+      using _swapped = vi
+        .spyOn(NodeFS.promises, "open")
+        .mockImplementation((path, flags, mode) =>
+          open(String(path) === file ? other : path, flags, mode),
+        );
+      NodeModule.syncBuiltinESMExports();
+      expect(
+        yield* Effect.flip(
+          service((traces) => traces.list(workspace, resolved.sources[0]!.sourceId)),
+        ),
+      ).toMatchObject({ reason: "invalid_request" });
+    }),
+  );
+
+  it.effect("advances past a record larger than the request budget without losing later rows", () =>
+    Effect.gen(function* () {
+      const workspace = yield* fixture;
+      yield* write(
+        NodePath.join(workspace, "curated/large.jsonl"),
+        '{"prompt":"' +
+          "x".repeat(TracesService.TRACE_READ_LIMITS.requestBytes + 100) +
+          '"}\n{"trace_id":"later"}\n',
+      );
+      const resolved = yield* service((traces) => traces.resolve(workspace));
+      const first = yield* service((traces) =>
+        traces.list(workspace, resolved.sources[0]!.sourceId),
+      );
+      expect(first.nextCursor).not.toBeNull();
+      const second = yield* service((traces) =>
+        traces.list(workspace, resolved.sources[0]!.sourceId, first.nextCursor!),
+      );
+      expect(second.items.map((item) => item.trace_id)).toEqual(["later"]);
+      expect(second.nextCursor).toBeNull();
+    }),
+  );
+
+  it.effect("extracts canonical procurement task and decision fields", () =>
+    Effect.sync(() => {
+      const card = {
+        task: { competency: "vendor-expediting" },
+        decision: { conflicting_fields: ["lead_time", "quantity"], proposed_action: "ask_vendor" },
+        pre_reply_observations: [{ source: "quote" }],
+      };
+      expect(traceDetail(card, "card", null)).toMatchObject({
+        summary: {
+          competency: "vendor-expediting",
+          action: "ask_vendor",
+          conflict: "lead_time, quantity",
+        },
+        decision: card.decision,
+      });
     }),
   );
 
@@ -234,6 +356,11 @@ describe("Prime read bridge", () => {
           endpoint: "https://prime.example",
           teamId: "synthetic-team",
         };
+        expect((yield* run(config, (bridge) => bridge.runs())).primeConfigured).toBe(false);
+        expect(calls).toEqual([]);
+        vi.stubEnv("T3_FORK_TRACES_PRIME_ENABLED", "on");
+        vi.stubEnv("T3_FORK_TRACES_PRIME_ALLOWED_RUNS", "run_test");
+        yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
         const runs = yield* run(config, (bridge) => bridge.runs());
         expect(runs.items[0]).toMatchObject({ runId: "run_test", traceCount: 2 });
         expect(JSON.stringify(runs)).not.toContain(config.apiKey);
@@ -252,6 +379,9 @@ describe("Prime read bridge", () => {
 
   it.effect("sanitizes transport failures and refuses insecure endpoints without a request", () =>
     Effect.gen(function* () {
+      vi.stubEnv("T3_FORK_TRACES_PRIME_ENABLED", "on");
+      vi.stubEnv("T3_FORK_TRACES_PRIME_ALLOWED_RUNS", "run_test");
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
       let calls = 0;
       const transport = Layer.succeed(PrimeBridge.PrimeTransport, {
         get: async () => {

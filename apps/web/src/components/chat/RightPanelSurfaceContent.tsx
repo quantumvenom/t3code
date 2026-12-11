@@ -13,7 +13,7 @@ import type {
 } from "@t3tools/contracts";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { lazy, Suspense } from "react";
-import { tracesSurfaceEnabled } from "~/extensions/forkExtensions";
+import { tracesAllowed } from "~/extensions/gateState";
 import { LinkedThreadPane } from "./LinkedThreadPane";
 import SideThreadPane from "./SideThreadPane";
 import { ThreadSubagentsPanel } from "./ThreadSubagentsPanel";
@@ -114,7 +114,7 @@ export function RightPanelSurfaceContent(props: {
   if (surface === null) return null;
   switch (surface.kind) {
     case "traces":
-      return tracesSurfaceEnabled && visible ? (
+      return tracesAllowed(threadRef.environmentId) && visible ? (
         <Suspense fallback={null}>
           <TracesSurface threadRef={threadRef} />
         </Suspense>

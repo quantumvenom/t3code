@@ -484,9 +484,9 @@ export default function TracesSurface({ threadRef }: { threadRef: ScopedThreadRe
   const gates = useForkExtensionGates(threadRef.environmentId);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- removes a persisted surface when its owning server disconnects the extension.
   useEffect(() => {
-    if (gates.resolved && !gates.tracesSurfaceEnabled)
+    if (!gates.tracesSurfaceEnabled)
       useRightPanelStore.getState().closeSurface(threadRef, "traces");
-  }, [gates.resolved, gates.tracesSurfaceEnabled, threadRef]);
+  }, [gates.tracesSurfaceEnabled, threadRef]);
   if (!tracesSurfaceEnabled || !gates.tracesSurfaceEnabled) return null;
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">

@@ -1,6 +1,7 @@
 import {
   AuthFilesystemReadScope,
   AuthOrchestrationReadScope,
+  AuthOrchestrationOperateScope,
   EnvironmentHttpApi,
   TracesAccessDenied,
   TracesUnavailable,
@@ -26,6 +27,14 @@ const authorize = requireEnvironmentScope(AuthFilesystemReadScope).pipe(
   Effect.mapError(() => new TracesAccessDenied({})),
   Effect.andThen(enabled),
 );
+const authorizePrime = Effect.gen(function* () {
+  yield* enabled;
+  if (!PrimeBridge.primeEnabled()) return yield* new TracesUnavailable({ reason: "disabled" });
+  yield* requireEnvironmentScope(AuthOrchestrationOperateScope).pipe(
+    Effect.mapError(() => new TracesAccessDenied({})),
+  );
+  if (PrimeBridge.allowedPrimeRuns().length === 0) return yield* new TracesAccessDenied({});
+});
 
 export const layer = HttpApiBuilder.group(
   EnvironmentHttpApi,
@@ -94,14 +103,16 @@ export const layer = HttpApiBuilder.group(
       .handle(
         "primeRuns",
         Effect.fn("TracesHttp.primeRuns")(function* ({ query }) {
-          yield* authorize;
+          yield* authorizePrime;
           return yield* prime.runs(query.cursor);
         }),
       )
       .handle(
         "primeTraces",
         Effect.fn("TracesHttp.primeTraces")(function* ({ params, query }) {
-          yield* authorize;
+          yield* authorizePrime;
+          if (!PrimeBridge.allowedPrimeRuns().includes(params.runId))
+            return yield* new TracesAccessDenied({});
           return yield* prime.traces(params.runId, query.cursor);
         }),
       );

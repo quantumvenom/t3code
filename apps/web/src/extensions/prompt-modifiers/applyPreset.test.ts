@@ -9,6 +9,7 @@ import {
 import {
   PROCUREMENT_ORCHESTRATOR,
   parsePreset,
+  validatePresetCapabilities,
 } from "@t3tools/shared/extensions/prompt-modifiers/presetSchema";
 import { resolveMultipleModelTargets } from "../../components/chat/chatViewSend";
 import {
@@ -22,6 +23,13 @@ import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { readForkExtensionGates } from "../serverGates";
 import { usePresetStore, presetScope, snapshotPresetForSend } from "./presetStore";
+import { presetProviders } from "@t3tools/shared/extensions/prompt-modifiers/fixtures.testkit";
+vi.mock("../../state/server", async () => {
+  const { Atom } = await import("effect/reactivity");
+  const { presetProviders } =
+    await import("@t3tools/shared/extensions/prompt-modifiers/fixtures.testkit");
+  return { serverEnvironment: { providersValueAtom: () => Atom.make(presetProviders) } };
+});
 
 vi.mock("../serverGates", () => ({ readForkExtensionGates: vi.fn() }));
 
@@ -49,11 +57,16 @@ describe("run preset send contract", () => {
     expect(await snapshotPresetForSend(environmentId, target, "/compact")).toEqual({
       preset: null,
     });
+    vi.mocked(readForkExtensionGates).mockClear();
+    expect(await snapshotPresetForSend(environmentId, target, "Approval feedback", true)).toEqual({
+      preset: null,
+    });
+    expect(readForkExtensionGates).not.toHaveBeenCalled();
     vi.mocked(readForkExtensionGates).mockResolvedValue(
       AsyncResult.success({ tracesSurfaceEnabled: false, promptModifiersEnabled: true }),
     );
     expect(await snapshotPresetForSend(environmentId, target, input.text)).toEqual({
-      preset: PROCUREMENT_ORCHESTRATOR,
+      preset: validatePresetCapabilities(PROCUREMENT_ORCHESTRATOR, presetProviders),
     });
     expect(await snapshotPresetForSend(EnvironmentId.make("other"), target, input.text)).toEqual({
       preset: null,
@@ -114,7 +127,7 @@ describe("run preset send contract", () => {
     expect(parsePreset({ ...PROCUREMENT_ORCHESTRATOR, skills: ["../../secret"] })).toBeNull();
   });
 
-  it("shares one preset revision across multiple-model sends and preserves every native parent selection", () => {
+  it("refuses active presets for multiple parents while Off preserves native selections", () => {
     const provider: ServerProvider = {
       instanceId: ProviderInstanceId.make("codex"),
       driver: ProviderDriverKind.make("codex"),
@@ -140,12 +153,34 @@ describe("run preset send contract", () => {
     const raw = resolveMultipleModelTargets(input);
     expect(resolveMultipleModelTargets({ ...input, preset: null })).toEqual(raw);
     const active = resolveMultipleModelTargets({ ...input, preset: PROCUREMENT_ORCHESTRATOR });
-    active.forEach((target, index) => {
-      expect(target).toMatchObject({ selection: selections[index] });
-      if ("text" in target)
-        expect(target.text).toBe(
-          applyPreset(PROCUREMENT_ORCHESTRATOR, { kind: "provider", text: input.messageText }).text,
-        );
+    expect(active).toEqual([
+      {
+        error:
+          "Run presets support one parent model. Turn off the preset to send to multiple models.",
+      },
+    ]);
+  });
+  it("validates installed models, exact efforts, instances and separate role skills", () => {
+    const preset = {
+      ...PROCUREMENT_ORCHESTRATOR,
+      worker: { ...PROCUREMENT_ORCHESTRATOR.worker, skills: ["worker-skill"] },
+      reviewer: { ...PROCUREMENT_ORCHESTRATOR.reviewer, skills: ["reviewer-skill"] },
+    };
+    const validated = validatePresetCapabilities(preset, presetProviders)!;
+    expect(validated.worker).toMatchObject({
+      instanceId: "codex",
+      effortOptionId: "reasoning_effort",
+      skills: ["worker-skill"],
     });
+    expect(presetInstructions(validated)).toContain("Worker skills: $worker-skill");
+    expect(presetInstructions(validated)).toContain("Reviewer skills: $reviewer-skill");
+    for (const worker of [
+      { ...preset.worker, model: "unknown" },
+      { ...preset.worker, effort: "imaginary" },
+      { ...preset.worker, instanceId: "uninstalled" },
+      { ...preset.worker, skills: ["missing"] },
+    ])
+      expect(validatePresetCapabilities({ ...preset, worker }, presetProviders)).toBeNull();
+    expect(validatePresetCapabilities(preset, [])).toBeNull();
   });
 });

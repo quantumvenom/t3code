@@ -6,6 +6,7 @@ import type { EnvironmentId } from "@t3tools/contracts";
 import {
   PROCUREMENT_ORCHESTRATOR,
   parsePreset,
+  validatePresetCapabilities,
   type RunPreset,
 } from "@t3tools/shared/extensions/prompt-modifiers/presetSchema";
 import {
@@ -16,6 +17,8 @@ import {
 import { resolveStorage } from "../../lib/storage";
 import { promptModifiersEnabled } from "../forkExtensions";
 import { readForkExtensionGates } from "../serverGates";
+import { serverEnvironment } from "../../state/server";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 
 export const presetScope = (environmentId: string, target: ComposerThreadTarget) => {
   const draft =
@@ -109,11 +112,15 @@ export function snapshotPreset(
   return preset?.revision === selection.revision ? { preset } : { error: "stale" };
 }
 
-type PresetSendError = "stale" | "unavailable" | "draft_changed";
+type PresetSendError = "stale" | "unavailable" | "draft_changed" | "capabilities";
 type PresetSendSnapshot =
   | { preset: RunPreset | null; error?: undefined }
   | { error: PresetSendError; preset?: undefined };
 export function presetSendError(error: PresetSendError) {
+  if (error === "capabilities")
+    return m(
+      msg("Run preset roles are unavailable. Review the preset or turn it off before sending."),
+    );
   return error === "unavailable"
     ? m(
         msg(
@@ -128,8 +135,9 @@ export async function snapshotPresetForSend(
   environmentId: EnvironmentId,
   target: ComposerThreadTarget,
   text: string,
+  nativeControl = false,
 ): Promise<PresetSendSnapshot> {
-  if (text.trimStart().startsWith("/")) return { preset: null };
+  if (nativeControl || text.trimStart().startsWith("/")) return { preset: null };
   const snapshot = snapshotPreset(environmentId, target);
   if (snapshot.preset === null) return snapshot;
   const draft = useComposerDraftStore.getState().getComposerDraft(target);
@@ -141,5 +149,9 @@ export async function snapshotPresetForSend(
     usePresetStore.getState().select(presetScope(environmentId, target), null);
     return { preset: null };
   }
-  return snapshotPreset(environmentId, target);
+  const current = snapshotPreset(environmentId, target);
+  if (current.error || !current.preset) return current;
+  const providers = appAtomRegistry.get(serverEnvironment.providersValueAtom(environmentId)) ?? [];
+  const validated = validatePresetCapabilities(current.preset, providers);
+  return validated ? { preset: validated } : { error: "capabilities" };
 }

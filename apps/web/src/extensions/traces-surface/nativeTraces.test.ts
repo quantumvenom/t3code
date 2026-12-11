@@ -159,5 +159,15 @@ describe("native orchestration projection", () => {
       status: "unavailable",
     });
     expect(nativeTraces({ ...input(), thread: null, connected: false })).toEqual([]);
+    const nested = nativeTraces({
+      ...input(),
+      subagents: [
+        agent(),
+        { ...agent(), id: NodeId.make("nested"), parentNodeId: agent().id },
+        { ...agent(), id: NodeId.make("nested-task"), parentTaskId: "nested" },
+      ],
+    });
+    expect(nested.find((row) => row.id === "task:nested")?.parentId).toBe("task:task");
+    expect(nested.find((row) => row.id === "task:nested-task")?.parentId).toBe("task:nested");
   });
 });

@@ -481,6 +481,7 @@ export function buildKeybindingCommandOptions(
   for (const binding of keybindings) {
     commands.add(binding.command);
   }
+  if (!tracesSurfaceEnabled) commands.delete("traces.open");
   return [...commands].toSorted((left, right) =>
     compareCommands(left, right, (command) => commandLabel(command, resolve)),
   );
@@ -692,3 +693,4 @@ export function keybindingFromKeyboardEvent(
   parts.push(keyToken);
   return parts.join("+");
 }
+import { tracesSurfaceEnabled } from "../../extensions/forkExtensions";

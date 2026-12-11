@@ -1,11 +1,14 @@
-import { Settings2Icon } from "lucide-react";
+import { Settings2Icon, MoreHorizontalIcon } from "lucide-react";
 import { useState } from "react";
+import { useAtomValue } from "@effect/atom-react";
 import { T, useGT } from "gt-react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { presetInstructions } from "@t3tools/shared/extensions/prompt-modifiers/applyPreset";
 import {
   PROCUREMENT_ORCHESTRATOR,
   parsePreset,
+  presetRoleChoices,
+  validatePresetCapabilities,
   type RunPreset,
 } from "@t3tools/shared/extensions/prompt-modifiers/presetSchema";
 import { type ComposerThreadTarget, useComposerDraftStore } from "../../composerDraftStore";
@@ -23,6 +26,7 @@ import {
 } from "../../components/ui/select";
 import { usePresetStore, presetScope, presetsForEnvironment } from "./presetStore";
 import { PromptModifiersPill } from "./PromptModifiersPill";
+import { serverEnvironment } from "../../state/server";
 
 export function RunPresetsControl({
   environmentId,
@@ -45,15 +49,22 @@ function ScopedControl({
   scope: string;
 }) {
   const gt = useGT();
+  const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? [];
+  const choices = presetRoleChoices(providers);
   const [open, setOpen] = useState(false);
   const definitions = usePresetStore((state) => state.definitions);
   const selection = usePresetStore((state) => state.selections[scope]);
+  const [showPresets, setShowPresets] = useState(Boolean(selection));
   const presets = presetsForEnvironment(environmentId, definitions);
   const active = presets.find((preset) => preset.id === selection?.id) ?? null;
   const [preview, setPreview] = useState<RunPreset>(active ?? PROCUREMENT_ORCHESTRATOR);
   const [editing, setEditing] = useState(false);
   const [editor, setEditor] = useState<RunPreset>(preview);
   const [skills, setSkills] = useState(preview.skills.join(", "));
+  const [roleSkills, setRoleSkills] = useState({
+    worker: (preview.worker.skills ?? []).join(", "),
+    reviewer: (preview.reviewer.skills ?? []).join(", "),
+  });
   const [error, setError] = useState(false);
   const draft = useComposerDraftStore((state) => state.getComposerDraft(target)?.prompt ?? "");
   const off = () => {
@@ -61,264 +72,409 @@ function ScopedControl({
     setOpen(false);
     document.querySelector<HTMLElement>('[data-lexical-editor="true"]')?.focus();
   };
-  const added = presetInstructions(preview, draft);
+  const added = presetInstructions(
+    validatePresetCapabilities(preview, providers) ?? preview,
+    draft,
+  );
   return (
     <>
       <SidebarMenuItem className="shrink-0">
         <Popover open={open} onOpenChange={setOpen}>
           <PopoverTrigger
             render={
-              <SidebarMenuButton size="icon" aria-label={gt`Run Presets`}>
-                <Settings2Icon />
+              <SidebarMenuButton
+                size="icon"
+                aria-label={selection ? gt`Run Presets` : gt`Utilities`}
+              >
+                {selection ? <Settings2Icon /> : <MoreHorizontalIcon />}
               </SidebarMenuButton>
             }
           />
           <PopoverPopup side="top" align="start" width="lg">
-            <div className="space-y-4">
-              <div>
-                <h3 className="text-sm font-medium">
-                  <T>Run Presets</T>
-                </h3>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  <T>
-                    Applies to future sends in this thread. The native model picker owns the parent
-                    model.
-                  </T>
-                </p>
-              </div>
-              <Select
-                value={preview.id}
-                onValueChange={(id) => {
-                  const preset = presets.find((entry) => entry.id === id);
-                  if (preset) {
-                    setPreview(preset);
-                    setEditing(false);
-                  }
-                }}
-              >
-                <SelectTrigger size="sm" aria-label={gt`Run preset`}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectPopup>
-                  {presets.map((preset) => (
-                    <SelectItem key={preset.id} value={preset.id}>
-                      {preset.name}
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-              {selection && active?.revision !== selection.revision && (
-                <p role="alert" className="text-xs text-destructive">
-                  <T>
-                    This preset changed. Review and apply it again before sending, or turn it off.
-                  </T>
-                </p>
-              )}
-              <section className="space-y-2 text-xs">
-                <h4 className="font-medium">
-                  <T>Model &amp; skill routing</T>
-                </h4>
-                <p>
-                  <T>Parent · current native model</T>
-                </p>
-                <p>
-                  <T>Worker</T> · {preview.worker.model} · {preview.worker.effort}
-                </p>
-                <p>
-                  <T>Reviewer</T> · {preview.reviewer.model} · {preview.reviewer.effort}
-                </p>
-                <p>
-                  <T>Skills</T> · {preview.skills.join(", ")}
-                </p>
-                <p className="text-muted-foreground">
-                  <T>
-                    Advisory routing: the agent must verify supported models, options, and installed
-                    skills. Choosing a preset starts no agents or skill mutations.
-                  </T>
-                </p>
-              </section>
-              <section className="space-y-2">
-                <h4 className="text-xs font-medium">
-                  <T>Prompt Modifiers / Added instructions</T>
-                </h4>
-                <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/40 p-2 font-mono text-2xs">
-                  {added}
-                </pre>
-              </section>
-              {editing && (
-                <div className="space-y-2">
-                  <label className="block space-y-1 text-xs">
-                    <span>
-                      <T>Preset name</T>
-                    </span>
-                    <Input
-                      value={editor.name}
-                      onChange={(event) => setEditor({ ...editor, name: event.target.value })}
-                    />
-                  </label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <label className="block space-y-1 text-xs">
-                      <span>
-                        <T>Worker model</T>
-                      </span>
-                      <Input
-                        value={editor.worker.model}
-                        onChange={(event) =>
-                          setEditor({
-                            ...editor,
-                            worker: { ...editor.worker, model: event.target.value },
-                          })
-                        }
-                      />
-                    </label>
-                    <label className="block space-y-1 text-xs">
-                      <span>
-                        <T>Worker effort</T>
-                      </span>
-                      <Input
-                        value={editor.worker.effort}
-                        onChange={(event) =>
-                          setEditor({
-                            ...editor,
-                            worker: { ...editor.worker, effort: event.target.value },
-                          })
-                        }
-                      />
-                    </label>
-                    <label className="block space-y-1 text-xs">
-                      <span>
-                        <T>Reviewer model</T>
-                      </span>
-                      <Input
-                        value={editor.reviewer.model}
-                        onChange={(event) =>
-                          setEditor({
-                            ...editor,
-                            reviewer: { ...editor.reviewer, model: event.target.value },
-                          })
-                        }
-                      />
-                    </label>
-                    <label className="block space-y-1 text-xs">
-                      <span>
-                        <T>Reviewer effort</T>
-                      </span>
-                      <Input
-                        value={editor.reviewer.effort}
-                        onChange={(event) =>
-                          setEditor({
-                            ...editor,
-                            reviewer: { ...editor.reviewer, effort: event.target.value },
-                          })
-                        }
-                      />
-                    </label>
-                  </div>
-                  <label className="block space-y-1 text-xs">
-                    <span>
-                      <T>Skills (comma-separated names)</T>
-                    </span>
-                    <Input value={skills} onChange={(event) => setSkills(event.target.value)} />
-                  </label>
-                  <label className="block space-y-1 text-xs">
-                    <span>
-                      <T>Added instructions</T>
-                    </span>
-                    <Textarea
-                      rows={4}
-                      value={editor.instructions}
-                      onChange={(event) =>
-                        setEditor({ ...editor, instructions: event.target.value })
-                      }
-                    />
-                  </label>
-                  {error && (
-                    <p role="alert" className="text-xs text-destructive">
-                      <T>
-                        Invalid preset. Check the name, role models, effort, skills, and
-                        instructions.
-                      </T>
-                    </p>
-                  )}
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    onClick={() => {
-                      const preset = parsePreset({
-                        ...editor,
-                        skills: skills
-                          .split(",")
-                          .map((skill) => skill.trim())
-                          .filter(Boolean),
-                        revision:
-                          (presets.find((preset) => preset.id === editor.id)?.revision ?? 0) + 1,
-                      });
-                      if (!preset) {
-                        setError(true);
-                        return;
-                      }
-                      usePresetStore.getState().save(environmentId, preset);
+            {!showPresets ? (
+              <Button size="xs" variant="ghost" onClick={() => setShowPresets(true)}>
+                <T>Run Presets</T>
+              </Button>
+            ) : (
+              <div className="space-y-4">
+                <div>
+                  <h3 className="text-sm font-medium">
+                    <T>Run Presets</T>
+                  </h3>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    <T>
+                      Applies to future sends in this thread. The native model picker owns the
+                      parent model.
+                    </T>
+                  </p>
+                </div>
+                <Select
+                  value={preview.id}
+                  onValueChange={(id) => {
+                    const preset = presets.find((entry) => entry.id === id);
+                    if (preset) {
                       setPreview(preset);
                       setEditing(false);
+                    }
+                  }}
+                >
+                  <SelectTrigger size="sm" aria-label={gt`Run preset`}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {presets.map((preset) => (
+                      <SelectItem key={preset.id} value={preset.id}>
+                        {preset.name}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+                {selection && active?.revision !== selection.revision && (
+                  <p role="alert" className="text-xs text-destructive">
+                    <T>
+                      This preset changed. Review and apply it again before sending, or turn it off.
+                    </T>
+                  </p>
+                )}
+                <section className="space-y-2 text-xs">
+                  <h4 className="font-medium">
+                    <T>Model &amp; skill routing</T>
+                  </h4>
+                  <p>
+                    <T>Parent · current native model</T>
+                  </p>
+                  <p>
+                    <T>Worker</T> · {preview.worker.model} · {preview.worker.effort}
+                  </p>
+                  <p>
+                    <T>Reviewer</T> · {preview.reviewer.model} · {preview.reviewer.effort}
+                  </p>
+                  <p>
+                    <T>Parent skills</T> · {preview.skills.join(", ")}
+                  </p>
+                  <p>
+                    <T>Worker skills</T> · {(preview.worker.skills ?? []).join(", ")}
+                  </p>
+                  <p>
+                    <T>Reviewer skills</T> · {(preview.reviewer.skills ?? []).join(", ")}
+                  </p>
+                  <p className="text-muted-foreground">
+                    <T>
+                      Role routing is validated and compiled by the server. The native picker owns
+                      the parent model. Choosing a preset starts no agents or skill mutations.
+                    </T>
+                  </p>
+                </section>
+                <section className="space-y-2">
+                  <h4 className="text-xs font-medium">
+                    <T>Prompt Modifiers / Added instructions</T>
+                  </h4>
+                  <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/40 p-2 font-mono text-2xs">
+                    {added}
+                  </pre>
+                </section>
+                {editing && (
+                  <div className="space-y-2">
+                    <label className="block space-y-1 text-xs">
+                      <span>
+                        <T>Preset name</T>
+                      </span>
+                      <Input
+                        value={editor.name}
+                        onChange={(event) => setEditor({ ...editor, name: event.target.value })}
+                      />
+                    </label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="block space-y-1 text-xs">
+                        <span>
+                          <T>Worker model</T>
+                        </span>
+                        <Select
+                          value={JSON.stringify([editor.worker.instanceId, editor.worker.model])}
+                          onValueChange={(value) => {
+                            const choice = choices.find(
+                              (choice) =>
+                                JSON.stringify([choice.instanceId, choice.model]) === value,
+                            );
+                            if (choice)
+                              setEditor({
+                                ...editor,
+                                worker: {
+                                  ...editor.worker,
+                                  model: choice.model,
+                                  instanceId: choice.instanceId,
+                                  effort: choice.efforts[0]!,
+                                },
+                              });
+                          }}
+                        >
+                          <SelectTrigger size="sm">
+                            <SelectValue>{editor.worker.model}</SelectValue>
+                          </SelectTrigger>
+                          <SelectPopup>
+                            {choices.map((choice) => (
+                              <SelectItem
+                                key={JSON.stringify([choice.instanceId, choice.model])}
+                                value={JSON.stringify([choice.instanceId, choice.model])}
+                              >
+                                {choice.providerName} · {choice.name}
+                              </SelectItem>
+                            ))}
+                          </SelectPopup>
+                        </Select>
+                      </label>
+                      <label className="block space-y-1 text-xs">
+                        <span>
+                          <T>Worker effort</T>
+                        </span>
+                        <Select
+                          value={editor.worker.effort}
+                          onValueChange={(value) => {
+                            if (value)
+                              setEditor({ ...editor, worker: { ...editor.worker, effort: value } });
+                          }}
+                        >
+                          <SelectTrigger size="sm">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectPopup>
+                            {(
+                              choices.find(
+                                (choice) =>
+                                  choice.model === editor.worker.model &&
+                                  (!editor.worker.instanceId ||
+                                    choice.instanceId === editor.worker.instanceId),
+                              )?.efforts ?? []
+                            ).map((effort) => (
+                              <SelectItem key={effort} value={effort}>
+                                {effort}
+                              </SelectItem>
+                            ))}
+                          </SelectPopup>
+                        </Select>
+                      </label>
+                      <label className="block space-y-1 text-xs">
+                        <span>
+                          <T>Reviewer model</T>
+                        </span>
+                        <Select
+                          value={JSON.stringify([
+                            editor.reviewer.instanceId,
+                            editor.reviewer.model,
+                          ])}
+                          onValueChange={(value) => {
+                            const choice = choices.find(
+                              (choice) =>
+                                JSON.stringify([choice.instanceId, choice.model]) === value,
+                            );
+                            if (choice)
+                              setEditor({
+                                ...editor,
+                                reviewer: {
+                                  ...editor.reviewer,
+                                  model: choice.model,
+                                  instanceId: choice.instanceId,
+                                  effort: choice.efforts[0]!,
+                                },
+                              });
+                          }}
+                        >
+                          <SelectTrigger size="sm">
+                            <SelectValue>{editor.reviewer.model}</SelectValue>
+                          </SelectTrigger>
+                          <SelectPopup>
+                            {choices.map((choice) => (
+                              <SelectItem
+                                key={JSON.stringify([choice.instanceId, choice.model])}
+                                value={JSON.stringify([choice.instanceId, choice.model])}
+                              >
+                                {choice.providerName} · {choice.name}
+                              </SelectItem>
+                            ))}
+                          </SelectPopup>
+                        </Select>
+                      </label>
+                      <label className="block space-y-1 text-xs">
+                        <span>
+                          <T>Reviewer effort</T>
+                        </span>
+                        <Select
+                          value={editor.reviewer.effort}
+                          onValueChange={(value) => {
+                            if (value)
+                              setEditor({
+                                ...editor,
+                                reviewer: { ...editor.reviewer, effort: value },
+                              });
+                          }}
+                        >
+                          <SelectTrigger size="sm">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectPopup>
+                            {(
+                              choices.find(
+                                (choice) =>
+                                  choice.model === editor.reviewer.model &&
+                                  (!editor.reviewer.instanceId ||
+                                    choice.instanceId === editor.reviewer.instanceId),
+                              )?.efforts ?? []
+                            ).map((effort) => (
+                              <SelectItem key={effort} value={effort}>
+                                {effort}
+                              </SelectItem>
+                            ))}
+                          </SelectPopup>
+                        </Select>
+                      </label>
+                    </div>
+                    <label className="block space-y-1 text-xs">
+                      <span>
+                        <T>Skills (comma-separated names)</T>
+                      </span>
+                      <Input value={skills} onChange={(event) => setSkills(event.target.value)} />
+                    </label>
+                    {(["worker", "reviewer"] as const).map((role) => (
+                      <label key={role} className="block space-y-1 text-xs">
+                        <span>
+                          {role === "worker" ? <T>Worker skills</T> : <T>Reviewer skills</T>}
+                        </span>
+                        <Input
+                          value={roleSkills[role]}
+                          onChange={(event) =>
+                            setRoleSkills({ ...roleSkills, [role]: event.target.value })
+                          }
+                        />
+                      </label>
+                    ))}
+                    <label className="block space-y-1 text-xs">
+                      <span>
+                        <T>Added instructions</T>
+                      </span>
+                      <Textarea
+                        rows={4}
+                        value={editor.instructions}
+                        onChange={(event) =>
+                          setEditor({ ...editor, instructions: event.target.value })
+                        }
+                      />
+                    </label>
+                    {error && (
+                      <p role="alert" className="text-xs text-destructive">
+                        <T>
+                          Invalid preset. Check the name, role models, effort, skills, and
+                          instructions.
+                        </T>
+                      </p>
+                    )}
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() => {
+                        const preset = parsePreset({
+                          ...editor,
+                          worker: {
+                            ...editor.worker,
+                            skills: roleSkills.worker
+                              .split(",")
+                              .map((skill) => skill.trim())
+                              .filter(Boolean),
+                          },
+                          reviewer: {
+                            ...editor.reviewer,
+                            skills: roleSkills.reviewer
+                              .split(",")
+                              .map((skill) => skill.trim())
+                              .filter(Boolean),
+                          },
+                          skills: skills
+                            .split(",")
+                            .map((skill) => skill.trim())
+                            .filter(Boolean),
+                          revision:
+                            (presets.find((preset) => preset.id === editor.id)?.revision ?? 0) + 1,
+                        });
+                        if (!preset || !validatePresetCapabilities(preset, providers)) {
+                          setError(true);
+                          return;
+                        }
+                        usePresetStore.getState().save(environmentId, preset);
+                        setPreview(preset);
+                        setEditing(false);
+                        setError(false);
+                      }}
+                    >
+                      <T>Save preset</T>
+                    </Button>
+                  </div>
+                )}
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => {
+                      const custom = {
+                        ...preview,
+                        id: `custom-${Date.now().toString(36)}`,
+                        revision: 1,
+                      };
+                      setEditor(custom);
+                      setRoleSkills({
+                        worker: (custom.worker.skills ?? []).join(", "),
+                        reviewer: (custom.reviewer.skills ?? []).join(", "),
+                      });
+                      setSkills(custom.skills.join(", "));
+                      setEditing(true);
                       setError(false);
                     }}
                   >
-                    <T>Save preset</T>
+                    <T>Create custom preset</T>
                   </Button>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => {
+                      setEditor(preview);
+                      setRoleSkills({
+                        worker: (preview.worker.skills ?? []).join(", "),
+                        reviewer: (preview.reviewer.skills ?? []).join(", "),
+                      });
+                      setSkills(preview.skills.join(", "));
+                      setEditing(true);
+                      setError(false);
+                    }}
+                  >
+                    <T>Edit preset</T>
+                  </Button>
+                  <Button
+                    size="xs"
+                    onClick={() => {
+                      const validated = validatePresetCapabilities(preview, providers);
+                      if (!validated) {
+                        setError(true);
+                        setEditing(true);
+                        return;
+                      }
+                      usePresetStore.getState().select(scope, preview);
+                      setOpen(false);
+                    }}
+                  >
+                    <T>Apply to this thread</T>
+                  </Button>
+                  {selection && (
+                    <Button size="xs" variant="ghost" onClick={off}>
+                      <T>Turn off</T>
+                    </Button>
+                  )}
                 </div>
-              )}
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  onClick={() => {
-                    const custom = {
-                      ...preview,
-                      id: `custom-${Date.now().toString(36)}`,
-                      revision: 1,
-                    };
-                    setEditor(custom);
-                    setSkills(custom.skills.join(", "));
-                    setEditing(true);
-                    setError(false);
-                  }}
-                >
-                  <T>Create custom preset</T>
-                </Button>
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  onClick={() => {
-                    setEditor(preview);
-                    setSkills(preview.skills.join(", "));
-                    setEditing(true);
-                    setError(false);
-                  }}
-                >
-                  <T>Edit preset</T>
-                </Button>
-                <Button
-                  size="xs"
-                  onClick={() => {
-                    usePresetStore.getState().select(scope, preview);
-                    setOpen(false);
-                  }}
-                >
-                  <T>Apply to this thread</T>
-                </Button>
-                {selection && (
-                  <Button size="xs" variant="ghost" onClick={off}>
-                    <T>Turn off</T>
-                  </Button>
-                )}
+                <p className="text-3xs text-muted-foreground">
+                  <T>
+                    Turn off affects future sends. Instructions already submitted remain in
+                    conversation history.
+                  </T>
+                </p>
               </div>
-              <p className="text-3xs text-muted-foreground">
-                <T>
-                  Turn off affects future sends. Instructions already submitted remain in
-                  conversation history.
-                </T>
-              </p>
-            </div>
+            )}
           </PopoverPopup>
         </Popover>
       </SidebarMenuItem>

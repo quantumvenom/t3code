@@ -1,7 +1,11 @@
+import type { ServerProvider } from "@t3tools/contracts";
+
 export interface PresetRole {
   readonly model: string;
   readonly effort: string;
   readonly instanceId?: string | undefined;
+  readonly skills?: ReadonlyArray<string> | undefined;
+  readonly effortOptionId?: string | undefined;
 }
 
 export interface RunPreset {
@@ -36,14 +40,96 @@ const text = (value: unknown, limit: number) =>
   value.trim().length > 0 &&
   value.length <= limit &&
   !/[\x00-\x1f\x7f]/.test(value);
+const validSkills = (value: unknown): value is ReadonlyArray<string> =>
+  Array.isArray(value) &&
+  value.length <= 16 &&
+  value.every(
+    (skill) => typeof skill === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(skill),
+  );
 function role(value: unknown): value is PresetRole {
   const row = object(value);
   return (
     row !== null &&
     text(row.model, 128) &&
     text(row.effort, 32) &&
+    (row.skills === undefined || validSkills(row.skills)) &&
+    (row.effortOptionId === undefined || text(row.effortOptionId, 128)) &&
     (row.instanceId === undefined || text(row.instanceId, 128))
   );
+}
+
+export function presetRoleChoices(providers: ReadonlyArray<ServerProvider>) {
+  return providers
+    .filter(
+      (provider) =>
+        provider.enabled &&
+        provider.installed &&
+        provider.status === "ready" &&
+        provider.availability !== "unavailable",
+    )
+    .flatMap((provider) =>
+      provider.models.flatMap((model) => {
+        const descriptor = model.capabilities?.optionDescriptors?.find(
+          (option) =>
+            option.type === "select" &&
+            (option.role === "reasoning" ||
+              /^(reasoning_effort|reasoningEffort|effort)$/.test(option.id)),
+        );
+        return [
+          {
+            instanceId: provider.instanceId,
+            model: model.slug,
+            name: model.name,
+            providerName: provider.displayName ?? provider.driver,
+            effortOptionId: descriptor?.id,
+            efforts:
+              descriptor?.type === "select"
+                ? descriptor.options.map((option) => option.id)
+                : ["default"],
+            skills: provider.skills
+              .filter((skill) => skill.enabled && !skill.userInvocationOnly)
+              .map((skill) => skill.name),
+          },
+        ];
+      }),
+    );
+}
+
+export function validatePresetCapabilities(
+  preset: RunPreset,
+  providers: ReadonlyArray<ServerProvider>,
+): RunPreset | null {
+  const choices = presetRoleChoices(providers);
+  const resolve = (role: PresetRole) => {
+    const candidates = choices.filter(
+      (choice) =>
+        choice.model === role.model &&
+        (!role.instanceId || choice.instanceId === role.instanceId) &&
+        choice.efforts.includes(role.effort) &&
+        (role.skills ?? []).every((skill) => choice.skills.includes(skill)),
+    );
+    return candidates.length === 1
+      ? {
+          ...role,
+          instanceId: candidates[0]!.instanceId,
+          effortOptionId: candidates[0]!.effortOptionId,
+        }
+      : null;
+  };
+  const worker = resolve(preset.worker),
+    reviewer = resolve(preset.reviewer);
+  const installedSkills = new Set(
+    providers
+      .filter((provider) => provider.enabled && provider.installed && provider.status === "ready")
+      .flatMap((provider) =>
+        provider.skills
+          .filter((skill) => skill.enabled && !skill.userInvocationOnly)
+          .map((skill) => skill.name),
+      ),
+  );
+  return worker && reviewer && preset.skills.every((skill) => installedSkills.has(skill))
+    ? { ...preset, worker, reviewer }
+    : null;
 }
 
 export function parsePreset(value: unknown): RunPreset | null {

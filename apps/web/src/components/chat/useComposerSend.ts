@@ -1,5 +1,5 @@
 import * as Equal from "effect/Equal";
-import { applyPreset } from "@t3tools/shared/extensions/prompt-modifiers/applyPreset";
+import { withPresetContext } from "~/extensions/prompt-modifiers/presetContext";
 import { snapshotPresetForSend, presetSendError } from "~/extensions/prompt-modifiers/presetStore";
 import { msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -1173,6 +1173,7 @@ export function useComposerSend(input: ComposerSendInput) {
       environmentId,
       composerDraftTarget,
       messageTextForSend,
+      approvalFeedbackTarget !== undefined || (sendCtx?.shownPendingApprovalIds.length ?? 0) > 0,
     ).finally(() => {
       sendInFlightRef.current = false;
     });
@@ -1186,10 +1187,7 @@ export function useComposerSend(input: ComposerSendInput) {
       model: ctxSelectedModel,
       models: ctxSelectedProviderModels,
       effort: ctxSelectedPromptEffort,
-      text: applyPreset(runPresetSnapshot.preset, {
-        kind: "provider",
-        text: messageTextForSend || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
-      }).text,
+      text: messageTextForSend || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
     });
     if (
       isCurrentRouteThread() &&
@@ -1684,8 +1682,11 @@ export function useComposerSend(input: ComposerSendInput) {
             attachments: turnAttachmentsResult.value,
             ...withMessageContext({
               text: outgoingMessageText,
-              context: buildOutgoingMessageContext(
-                boundAttachmentIds(turnAttachmentsResult.value, composerAttachmentsSnapshot),
+              context: withPresetContext(
+                buildOutgoingMessageContext(
+                  boundAttachmentIds(turnAttachmentsResult.value, composerAttachmentsSnapshot),
+                ),
+                runPresetSnapshot.preset,
               ),
             }),
           },

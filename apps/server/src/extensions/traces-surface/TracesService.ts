@@ -47,6 +47,28 @@ const assertEnabled = () => {
 const safePath = (value: string) => {
   if (/[\x00-\x1f\x7f]/.test(value) || value.includes("://")) fail("invalid_request");
 };
+// Read authorization is independent of any future card/overlay write permission.
+const localPath = (path: string) => !/^[\\/]{2}/.test(path) && !path.includes("://");
+const allowedRoots = () => {
+  try {
+    const value: unknown = JSON.parse(process.env.T3_FORK_TRACES_ALLOWED_ROOTS ?? "[]");
+    return Array.isArray(value)
+      ? value.filter(
+          (path): path is string =>
+            typeof path === "string" && localPath(path) && NodePath.isAbsolute(path),
+        )
+      : [];
+  } catch {
+    return [];
+  }
+};
+const sameFile = (a: import("node:fs").Stats, b: import("node:fs").Stats) =>
+  a.dev === b.dev &&
+  a.ino === b.ino &&
+  a.mode === b.mode &&
+  a.size === b.size &&
+  a.mtimeMs === b.mtimeMs &&
+  a.ctimeMs === b.ctimeMs;
 const token = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
 function decodeToken(value: string): unknown[] {
   if (value.length > 2048 || !/^[A-Za-z0-9_-]+$/.test(value)) return fail("invalid_request");
@@ -74,16 +96,30 @@ async function readAt(
   const candidate = NodePath.resolve(root, file);
   if (!inside(root, candidate)) return fail("invalid_request");
   const canonical = await NodeFSP.realpath(candidate);
-  if (!inside(root, canonical) || (await NodeFSP.lstat(candidate)).isSymbolicLink())
+  const before = await NodeFSP.lstat(canonical);
+  const candidateBefore = await NodeFSP.lstat(candidate);
+  if (
+    !inside(root, canonical) ||
+    candidateBefore.isSymbolicLink() ||
+    !sameFile(before, candidateBefore)
+  )
     return fail("invalid_request");
   const handle = await NodeFSP.open(canonical, "r");
   try {
     const info = await handle.stat();
-    if (!info.isFile() || offset > info.size) return fail("invalid_request");
+    if (!info.isFile() || !sameFile(info, before) || offset > info.size)
+      return fail("invalid_request");
     const buffer = Buffer.alloc(Math.min(limit, Math.max(0, info.size - offset)));
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset);
     signal.throwIfAborted();
-    if ((await NodeFSP.realpath(candidate)) !== canonical) return fail("unavailable");
+    if (
+      (await NodeFSP.realpath(candidate)) !== canonical ||
+      (await NodeFSP.realpath(root)) !== root ||
+      !sameFile(info, await handle.stat()) ||
+      !sameFile(info, await NodeFSP.lstat(canonical)) ||
+      !sameFile(info, await NodeFSP.lstat(candidate))
+    )
+      return fail("unavailable");
     return { bytes: buffer.subarray(0, bytesRead), size: info.size, mtime: info.mtimeMs };
   } finally {
     await handle.close();
@@ -95,9 +131,14 @@ interface ResolvedRegistry {
   readonly roots: ReadonlyMap<string, string>;
 }
 
-async function resolveRegistry(workspace: string, signal: AbortSignal): Promise<ResolvedRegistry> {
+async function resolveRegistry(
+  workspace: string,
+  signal: AbortSignal,
+  selectedSourceId?: string,
+): Promise<ResolvedRegistry> {
   assertEnabled();
   safePath(workspace);
+  if (!localPath(workspace)) return fail("invalid_request");
   const root = await NodeFSP.realpath(workspace);
   const absent = {
     resolution: {
@@ -138,14 +179,22 @@ async function resolveRegistry(workspace: string, signal: AbortSignal): Promise<
     for (const [name, dataset] of Object.entries(registry.datasets)) {
       safePath(dataset.root);
       const requested = NodePath.resolve(root, dataset.root);
-      const absolute = NodePath.isAbsolute(dataset.root);
       const sourceId = digest(`${root}\0${name}\0${dataset.root}`);
-      let status: TraceSource["status"] = "ready";
-      if (!absolute && !inside(root, requested)) status = "forbidden";
-      else {
+      const hosts = allowedRoots().filter((host) => inside(host, requested));
+      const authorized = localPath(dataset.root) && (inside(root, requested) || hosts.length > 0);
+      let status: TraceSource["status"] = authorized ? "ready" : "forbidden";
+      if (
+        authorized &&
+        (selectedSourceId ? sourceId === selectedSourceId : name === registry.active)
+      ) {
         try {
           const canonical = await NodeFSP.realpath(requested);
-          if (!absolute && !inside(root, canonical)) status = "forbidden";
+          let approved = inside(root, canonical);
+          for (const host of hosts) {
+            const hostCanonical = await NodeFSP.realpath(host);
+            if (localPath(hostCanonical) && inside(hostCanonical, canonical)) approved = true;
+          }
+          if (!localPath(canonical) || !approved) status = "forbidden";
           else if (!(await NodeFSP.stat(canonical)).isDirectory()) status = "unavailable";
           else roots.set(sourceId, canonical);
         } catch {
@@ -179,7 +228,7 @@ async function resolveRegistry(workspace: string, signal: AbortSignal): Promise<
 }
 
 async function sourceRoot(workspace: string, sourceId: string, signal: AbortSignal) {
-  const registry = await resolveRegistry(workspace, signal);
+  const registry = await resolveRegistry(workspace, signal, sourceId);
   return registry.roots.get(sourceId) ?? fail("not_found");
 }
 
@@ -219,8 +268,9 @@ async function list(
   const { files, fingerprint } = await inventory(root, signal);
   let fileIndex = 0;
   let offset = 0;
+  let discarding = false;
   if (cursor) {
-    const [revision, index, start] = decodeToken(cursor);
+    const [revision, index, start, skip] = decodeToken(cursor);
     if (
       revision !== fingerprint ||
       typeof index !== "number" ||
@@ -234,6 +284,7 @@ async function list(
       return fail("invalid_request");
     fileIndex = index;
     offset = start;
+    discarding = skip === true;
   }
   const items: TracePage["items"][number][] = [];
   let remaining: number = TRACE_READ_LIMITS.requestBytes;
@@ -247,17 +298,30 @@ async function list(
       const newline = bytes.indexOf(10, start);
       const end = newline === -1 ? bytes.length : newline;
       if (newline === -1 && offset + bytes.length < size) {
+        const retry =
+          !discarding && start > 0 && bytes.length - start <= TRACE_READ_LIMITS.lineBytes;
         return {
           items,
-          nextCursor: null,
-          diagnostic:
-            "Read budget reached in a large record. Split oversized JSONL records before browsing.",
+          nextCursor: token([
+            fingerprint,
+            fileIndex,
+            offset + (retry ? start : bytes.length),
+            !retry,
+          ]),
+          diagnostic: retry
+            ? "Read budget reached. Continue to the next page."
+            : "Oversized record skipped within the read budget. Continue to the next page.",
         };
       }
       const line = bytes.subarray(start, end);
       const lineOffset = offset + start;
       const nextOffset = offset + end + (newline === -1 ? 0 : 1);
       start = end + 1;
+      if (discarding) {
+        discarding = false;
+        skipped++;
+        continue;
+      }
       if (line.length === 0) continue;
       if (line.length > TRACE_READ_LIMITS.lineBytes) {
         skipped++;
@@ -294,7 +358,12 @@ async function list(
     if (remaining <= 0)
       return {
         items,
-        nextCursor: fileIndex + 1 < files.length ? token([fingerprint, fileIndex + 1, 0]) : null,
+        nextCursor:
+          offset + bytes.length < size
+            ? token([fingerprint, fileIndex, offset + bytes.length])
+            : fileIndex + 1 < files.length
+              ? token([fingerprint, fileIndex + 1, 0])
+              : null,
         diagnostic: "Read budget reached. Continue to the next page.",
       };
   }

@@ -10,7 +10,12 @@ import { createJSONStorage, persist } from "zustand/middleware";
 
 import { useClosedViewStore } from "./closedViewStore";
 import { m } from "./i18n/messages";
-import { tracesSurfaceEnabled } from "./extensions/forkExtensions";
+import {
+  bindTracesPanelGates,
+  filterTracesPanel,
+  mergeTracesPanels,
+  tracesAllowed,
+} from "./extensions/gateState";
 import type { TracesSurfaceTab } from "./extensions/traces-surface";
 import { resolveStorage } from "./lib/storage";
 import type { LinkedThreadTarget } from "@t3tools/client-runtime/linked-thread";
@@ -763,7 +768,9 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                     if (!surface || typeof surface !== "object") return [];
                     const kind = (surface as { kind?: string }).kind;
                     if (kind === "traces")
-                      return tracesSurfaceEnabled ? [{ id: "traces", kind: "traces" }] : [];
+                      return tracesAllowed(parseScopedThreadKey(threadKey)?.environmentId)
+                        ? [{ id: "traces", kind: "traces" }]
+                        : [];
                     if (kind === "thread" || kind === "side-chat") {
                       const decoded = decodeThreadSurface(surface);
                       return decoded === null ? [] : [decoded];
@@ -1088,6 +1095,8 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
       open: (ref, kind) =>
         set((state) =>
           userAction(state, scopedThreadKey(ref), (current) => {
+            if (kind === "traces" && !tracesAllowed(ref.environmentId))
+              return filterTracesPanel(current, ref.environmentId);
             if (kind === "preview") {
               const existing = current.surfaces.find((surface) => surface.kind === "preview");
               return upsertSurface(current, existing ?? browserSurface(null));
@@ -1418,11 +1427,15 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         ),
       activateSurface: (ref, surfaceId) =>
         set((state) =>
-          userAction(state, scopedThreadKey(ref), (current) => activated(current, surfaceId)),
+          userAction(state, scopedThreadKey(ref), (current) =>
+            activated(filterTracesPanel(current, ref.environmentId), surfaceId),
+          ),
         ),
       revealSurface: (ref, surfaceId) =>
         set((state) =>
-          automaticUpdate(state, scopedThreadKey(ref), (current) => activated(current, surfaceId)),
+          automaticUpdate(state, scopedThreadKey(ref), (current) =>
+            activated(filterTracesPanel(current, ref.environmentId), surfaceId),
+          ),
         ),
       closeSurface: (ref, surfaceId) => get().closeSurfaces(ref, [surfaceId]),
       closeSurfaces: (ref, surfaceIds) => {
@@ -1753,6 +1766,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         ),
       }),
       migrate: migratePersistedRightPanelState,
+      merge: mergeTracesPanels,
       onRehydrateStorage: () => (state) => {
         for (const thread of Object.values(state?.byThreadKey ?? {})) {
           for (const surface of thread.surfaces) {
@@ -1766,6 +1780,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
   ),
 );
 
+bindTracesPanelGates(useRightPanelStore);
 useRightPanelStore.subscribe((next, previous) => {
   if (next.closeRevisionByThreadKey === previous.closeRevisionByThreadKey) return;
   for (const [threadKey, revision] of Object.entries(next.closeRevisionByThreadKey)) {
@@ -1818,7 +1833,10 @@ export function selectThreadRightPanelState(
   ref: ScopedThreadRef | null | undefined,
 ): ThreadRightPanelState {
   if (!ref) return EMPTY_THREAD_STATE;
-  return byThreadKey[scopedThreadKey(ref)] ?? EMPTY_THREAD_STATE;
+  return filterTracesPanel(
+    byThreadKey[scopedThreadKey(ref)] ?? EMPTY_THREAD_STATE,
+    ref.environmentId,
+  );
 }
 
 export function isRightPanelOpen(ref: ScopedThreadRef | null): boolean {

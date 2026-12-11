@@ -1,4 +1,5 @@
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import { tracesAllowed } from "./extensions/gateState";
 
 import type { OpenPreviewMutation } from "./browser/openFileInPreview";
 import type { ClosedView, ClosedViewEntry } from "./closedViewStore";
@@ -115,6 +116,7 @@ export async function reopenClosedView(
     return true;
   }
   const surface = view.surface;
+  if (surface.kind === "traces" && !tracesAllowed(ref.environmentId)) return false;
   if (
     !options.workspaceAvailable &&
     (surface.kind === "files" || (surface.kind === "file" && !surface.attachment))

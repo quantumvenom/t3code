@@ -5,14 +5,23 @@ import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 import { forkSeamManifest } from "@t3tools/shared/extensions/forkSeamManifest";
 import { resolveForkExtensions } from "@t3tools/shared/extensions/forkExtensions";
-import { forkSeamHooks } from "@t3tools/shared/extensions/forkSeamHooks";
+import { forkSeamHooks, type ForkSeamHook } from "@t3tools/shared/extensions/forkSeamHooks";
 import { transformSync } from "oxc-transform-react";
 
 function syntax(source: string) {
   return source.replace(/\s+/g, "").replace(/,([}\])])/g, "$1");
 }
-function removeHook(source: string, before: string, after: string) {
-  for (let occurrence = 0; occurrence < 16; occurrence++) {
+function removeHook(source: string, hook: ForkSeamHook, path: string) {
+  const { before, after, count } = hook;
+  if (hook.file !== path || !Number.isSafeInteger(count) || count < 1)
+    throw new Error(`Invalid hook declaration: ${path}`);
+  const wanted = syntax(after.replace(/,\s*$/, ""));
+  const matches = syntax(source).split(wanted).length - 1;
+  if (!wanted || matches !== count)
+    throw new Error(
+      `Required hook count: ${path}: expected ${count}, received ${matches}: ${after}`,
+    );
+  for (let occurrence = 0; occurrence < count; occurrence++) {
     const positions: number[] = [];
     for (let index = 0; index < source.length; index++) {
       const character = source[index]!;
@@ -21,17 +30,20 @@ function removeHook(source: string, before: string, after: string) {
       positions.push(index);
     }
     const compact = positions.map((index) => source[index]).join("");
-    const wanted = syntax(after.replace(/,\s*$/, ""));
     const start = compact.indexOf(wanted);
-    if (start < 0) return source;
+    if (start < 0) throw new Error(`Missing required hook: ${path}`);
     let end = positions[start + wanted.length - 1]! + 1;
     if (after.trimEnd().endsWith(",")) {
       const comma = /^\s*,/.exec(source.slice(end));
       if (comma) end += comma[0].length;
     }
-    source = source.slice(0, positions[start]) + before + source.slice(end);
+    let sourceStart = positions[start]!;
+    const leadingWhitespace = /^\s*/.exec(after)![0];
+    if (source.slice(sourceStart - leadingWhitespace.length, sourceStart) === leadingWhitespace)
+      sourceStart -= leadingWhitespace.length;
+    source = source.slice(0, sourceStart) + before + source.slice(end);
   }
-  throw new Error("Ambiguous fork hook");
+  return source;
 }
 
 const root = NodeChildProcess.execFileSync("git", ["rev-parse", "--show-toplevel"], {
@@ -42,47 +54,90 @@ const git = (...args: string[]) =>
     encoding: "utf8",
     maxBuffer: 16 * 1024 * 1024,
   });
+const snapshots = ["HEAD", ":", "working"] as const;
+const sourceAt = (snapshot: (typeof snapshots)[number], path: string) =>
+  snapshot === "working"
+    ? NodeFS.readFileSync(NodePath.resolve(root, path), "utf8")
+    : git("show", snapshot === ":" ? `:${path}` : `${snapshot}:${path}`);
+
+function restoreHooks(path: string, source: string) {
+  for (const hook of forkSeamHooks[path] ?? []) source = removeHook(source, hook, path);
+  return source;
+}
 
 describe("fork extension boundaries", () => {
   it("restores the baseline exactly after removing declared seam syntax", () => {
+    expect(forkSeamManifest.baselineSha).toBe("6d1e86e5a00c0da59c7185404c4797d38b47e523");
     expect(Object.keys(forkSeamHooks).sort()).toEqual(
       forkSeamManifest.upstreamSeams.filter((path) => !path.endsWith(".json")).toSorted(),
     );
-    for (const [path, edits] of Object.entries(forkSeamHooks)) {
-      const original = git("show", `${forkSeamManifest.baselineSha}:${path}`);
-      const baseline = syntax(original);
-      let source = NodeFS.readFileSync(NodePath.resolve(root, path), "utf8");
-      for (const [before, after] of edits) source = removeHook(source, before, after);
-      const candidate = syntax(source);
-      const mismatch = [...candidate].findIndex(
-        (character, index) => character !== baseline[index],
-      );
-      expect(
-        candidate === baseline,
-        `Unreviewed syntax next to a declared hook: ${path}; ${candidate.slice(mismatch, mismatch + 100)} != ${baseline.slice(mismatch, mismatch + 100)}`,
-      ).toBe(true);
-      const options = { reactCompiler: false, jsx: "preserve" as const };
-      const restored = transformSync(path, source, options);
-      expect(restored.errors, path).toEqual([]);
-      expect(restored.code === transformSync(path, original, options).code, path).toBe(true);
-    }
+    for (const snapshot of snapshots)
+      for (const path of Object.keys(forkSeamHooks)) {
+        const original = git("show", `${forkSeamManifest.baselineSha}:${path}`);
+        const baseline = syntax(original);
+        const source = restoreHooks(path, sourceAt(snapshot, path));
+        const candidate = syntax(source);
+        const mismatch = [...candidate].findIndex(
+          (character, index) => character !== baseline[index],
+        );
+        expect(
+          candidate === baseline,
+          `Unreviewed syntax next to a declared hook: ${path}; ${candidate.slice(mismatch, mismatch + 100)} != ${baseline.slice(mismatch, mismatch + 100)}`,
+        ).toBe(true);
+        const options = { reactCompiler: false, jsx: "preserve" as const };
+        const restored = transformSync(path, source, options);
+        expect(restored.errors, path).toEqual([]);
+        expect(restored.code === transformSync(path, original, options).code, path).toBe(true);
+      }
     const path = "packages/shared/package.json";
     const baseline = JSON.parse(git("show", `${forkSeamManifest.baselineSha}:${path}`));
-    const candidate = JSON.parse(NodeFS.readFileSync(NodePath.resolve(root, path), "utf8"));
-    delete candidate.exports["./extensions/*"];
-    expect(candidate).toEqual(baseline);
+    for (const snapshot of snapshots) {
+      const candidate = JSON.parse(sourceAt(snapshot, path));
+      expect(candidate.exports["./extensions/*"]).toBe("./src/extensions/*.ts");
+      delete candidate.exports["./extensions/*"];
+      expect(candidate).toEqual(baseline);
+    }
     expect(git("diff", "--name-only", "--diff-filter=D", forkSeamManifest.baselineSha).trim()).toBe(
       "",
     );
+  });
+  it("rejects a removed required launcher registration", () => {
+    const path = "apps/web/src/components/RightPanelTabs.tsx";
+    const source = sourceAt("working", path);
+    const removed = source.replace("...tracesLauncherActions(props.onAddTraces),", "");
+    expect(removed).not.toBe(source);
+    expect(() => restoreHooks(path, removed)).toThrow(/Required hook count/);
   });
   it("admits only owned additions and declared upstream seams, including unstaged and untracked files", () => {
     const { baselineSha, ownedPrefixes, upstreamSeams, generatedCatalogs } = forkSeamManifest;
     const paths = new Set(
       [
-        ...git("diff", "--name-only", baselineSha).trim().split("\n"),
+        ...git("diff", "--name-only", "--no-renames", baselineSha, "HEAD").trim().split("\n"),
+        ...git("diff", "--cached", "--name-only", "--no-renames", baselineSha).trim().split("\n"),
+        ...git("diff", "--name-only", "--no-renames").trim().split("\n"),
         ...git("ls-files", "--others", "--exclude-standard").trim().split("\n"),
       ].filter(Boolean),
     );
+    const status = git("status", "--porcelain=v1", "-z").split("\0");
+    for (let index = 0; index < status.length; index++) {
+      const entry = status[index]!;
+      if (!entry) continue;
+      paths.add(entry.slice(3));
+      if (/[RC]/.test(entry.slice(0, 2))) paths.add(status[++index]!);
+    }
+    for (const args of [[baselineSha, "HEAD"], ["--cached", baselineSha], []]) {
+      for (const line of git("diff", "--raw", "--no-abbrev", "--no-renames", ...args)
+        .trim()
+        .split("\n")
+        .filter(Boolean)) {
+        const [metadata] = line.split("\t");
+        const [oldMode, newMode, , , status] = metadata!.slice(1).split(" ");
+        expect(status, `Deleted path or rename source: ${line}`).not.toBe("D");
+        expect(newMode, `File mode changed: ${line}`).toBe(
+          oldMode === "000000" ? "100644" : oldMode,
+        );
+      }
+    }
     for (const path of paths) {
       expect(
         ownedPrefixes.some((prefix) => path.startsWith(prefix)) ||
@@ -90,15 +145,19 @@ describe("fork extension boundaries", () => {
         `Undeclared fork seam: ${path}`,
       ).toBe(true);
     }
-    for (const path of generatedCatalogs.filter((path) => paths.has(path))) {
-      const before = JSON.parse(git("show", `${baselineSha}:${path}`)) as Record<string, unknown>;
-      const after = JSON.parse(NodeFS.readFileSync(NodePath.resolve(root, path), "utf8")) as Record<
-        string,
-        unknown
-      >;
-      for (const key of Object.keys(before))
-        expect(after[key], `${path}: existing message ${key}`).toEqual(before[key]);
-    }
+    for (const snapshot of snapshots)
+      for (const path of generatedCatalogs) {
+        const before = JSON.parse(git("show", `${baselineSha}:${path}`)) as Record<string, unknown>;
+        const after = JSON.parse(sourceAt(snapshot, path)) as Record<string, unknown>;
+        for (const key of Object.keys(before))
+          expect(after[key], `${path}: existing message ${key}`).toEqual(before[key]);
+        expect(
+          Object.keys(after)
+            .filter((key) => !Object.hasOwn(before, key))
+            .sort(),
+          `${snapshot}:${path}: declared catalog keys`,
+        ).toEqual([...forkSeamManifest.addedCatalogKeys].sort());
+      }
   });
 
   it("keeps extension internals behind declared hosts and credentials on the server", () => {

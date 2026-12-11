@@ -1,4 +1,5 @@
 import { openTraces } from "~/extensions/traces-surface";
+import { PresetRecoveryControl } from "~/extensions/prompt-modifiers/PresetRecoveryControl";
 import { useForkExtensionGates } from "~/extensions/serverGates";
 import { m } from "../i18n/messages";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -4066,6 +4067,7 @@ export default function ChatView(props: ChatViewProps) {
         )}
 
         <div className="relative flex min-h-0 min-w-0 flex-1">
+          <PresetRecoveryControl environmentId={environmentId} target={composerDraftTarget} />
           <ThreadFindCanvas
             findOptions={{
               skills: timelineSkills,

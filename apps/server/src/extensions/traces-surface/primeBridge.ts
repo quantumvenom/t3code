@@ -13,8 +13,16 @@ export interface PrimeConfiguration {
   readonly teamId?: string | undefined;
 }
 
+export const primeEnabled = () => process.env.T3_FORK_TRACES_PRIME_ENABLED === "on";
+export const allowedPrimeRuns = () =>
+  (process.env.T3_FORK_TRACES_PRIME_ALLOWED_RUNS ?? "")
+    .split(",")
+    .map((id) => id.trim())
+    .filter((id) => /^[A-Za-z0-9_-]{1,128}$/.test(id))
+    .slice(0, 128);
+
 const setup =
-  "Set PRIME_API_KEY on the owning environment with Prime Traces read permission. Optionally set PRIME_TRACES_ENDPOINT and PRIME_TEAM_ID. Local traces remain available.";
+  "The host must enable T3_FORK_TRACES_PRIME_ENABLED=on, set T3_FORK_TRACES_PRIME_ALLOWED_RUNS and PRIME_API_KEY, and grant orchestration access. Local traces remain available.";
 const maxBytes = 2 * 1024 * 1024;
 
 export class PrimeTransport extends Context.Service<
@@ -92,13 +100,16 @@ export const layer = (
     Effect.gen(function* () {
       const transport = yield* PrimeTransport;
       const configured = () =>
-        forkExtensions().tracesSurfaceEnabled && endpoint(configuration()) !== null;
+        forkExtensions().tracesSurfaceEnabled &&
+        primeEnabled() &&
+        allowedPrimeRuns().length > 0 &&
+        endpoint(configuration()) !== null;
       const read = Effect.fn("PrimeBridge.read")(function* (
         kind: "runs" | "traces",
         runId?: string,
         cursor?: string,
       ) {
-        if (!forkExtensions().tracesSurfaceEnabled)
+        if (!configured() || (runId !== undefined && !allowedPrimeRuns().includes(runId)))
           return { items: [], next_cursor: null, diagnostic: setup };
         const config = configuration();
         const base = endpoint(config);
@@ -108,6 +119,7 @@ export const layer = (
         const url = new URL(`/api/v1/${kind}`, base);
         url.searchParams.set("limit", "50");
         if (runId) url.searchParams.set("run_id", runId);
+        else url.searchParams.set("run_ids", allowedPrimeRuns().join(","));
         if (cursor) url.searchParams.set("cursor", cursor);
         const headers: Record<string, string> = { Authorization: `Bearer ${config.apiKey}` };
         if (config.teamId) headers["X-Prime-Team-ID"] = config.teamId;
@@ -145,6 +157,7 @@ export const layer = (
               const row = record(value);
               if (
                 typeof row.run_id !== "string" ||
+                !allowedPrimeRuns().includes(row.run_id) ||
                 !/^[A-Za-z0-9_-]{1,128}$/.test(row.run_id) ||
                 typeof row.trace_count !== "number"
               )

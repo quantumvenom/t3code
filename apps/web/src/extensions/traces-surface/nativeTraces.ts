@@ -58,7 +58,7 @@ type NativeAgent = Pick<
   | "startedAt"
   | "completedAt"
   | "updatedAt"
->;
+> & { readonly parentTaskId?: string | undefined };
 type NativeRun = Pick<
   OrchestrationV2Run,
   "id" | "modelSelection" | "status" | "requestedAt" | "startedAt" | "completedAt"
@@ -144,9 +144,15 @@ export function nativeTraces(input: {
     });
   for (const agent of agents.values()) {
     const remote = agent.remoteChild;
+    const parent = agent.parentTaskId ?? agent.parentNodeId;
     rows.push({
       id: `task:${agent.id}`,
-      parentId: agent.runId === null ? `thread:${agent.threadId}` : `run:${agent.runId}`,
+      parentId:
+        parent !== agent.id && agents.has(parent)
+          ? `task:${parent}`
+          : agent.runId === null
+            ? `thread:${agent.threadId}`
+            : `run:${agent.runId}`,
       title: agent.title ?? agent.id,
       kind: "subagent",
       origin: agent.origin,

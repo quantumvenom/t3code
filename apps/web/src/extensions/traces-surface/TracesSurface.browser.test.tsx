@@ -8,6 +8,7 @@ import { RightPanelTabs, type RightPanelTabsProps } from "../../components/Right
 import { useRightPanelStore } from "../../rightPanelStore";
 import TracesSurface from "./TracesSurface";
 import { openTraces } from "./index";
+import { recordTracesGate } from "../gateState";
 
 const state = vi.hoisted(() => ({ workingReads: 0, enabled: true }));
 vi.mock("../serverGates", () => ({
@@ -154,6 +155,7 @@ it("keeps native discovery independent of working pointers and opens a read-only
 });
 
 it("opens the same singleton from the empty launcher and populated plus menu", async () => {
+  recordTracesGate(ref.environmentId, true);
   useRightPanelStore.setState({ byThreadKey: {} });
   const props = panelProps();
   await using screen = await render(<RightPanelTabs {...props} />);
@@ -182,6 +184,7 @@ it("opens the same singleton from the empty launcher and populated plus menu", a
 });
 
 it("drops a persisted surface when its server disables the extension", async () => {
+  recordTracesGate(ref.environmentId, true);
   state.enabled = false;
   useRightPanelStore.setState({ byThreadKey: {} });
   openTraces(ref);
