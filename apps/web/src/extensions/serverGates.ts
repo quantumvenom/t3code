@@ -13,6 +13,7 @@ import { connectionAtomRuntime } from "../connection/runtime";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { tracesSurfaceEnabled, promptModifiersEnabled } from "./forkExtensions";
 import { recordTracesGate } from "./gateState";
+import { clearEnvironmentPresets } from "./prompt-modifiers/presetStore";
 
 const unavailable = { tracesSurfaceEnabled: false, promptModifiersEnabled: false };
 const disabledAtom = Atom.make(AsyncResult.success(unavailable));
@@ -42,7 +43,6 @@ const query = createEnvironmentQueryAtomFamily(connectionAtomRuntime, {
       Effect.tap((value) =>
         Effect.sync(() => recordTracesGate(input.environmentId, value.tracesSurfaceEnabled)),
       ),
-      Effect.tapError(() => Effect.sync(() => recordTracesGate(input.environmentId, false))),
     ),
   idleTtlMs: 0,
 });
@@ -58,12 +58,16 @@ export function useForkExtensionGates(environmentId: EnvironmentId | null) {
       : disabledAtom,
   );
   const server = AsyncResult.isSuccess(result) ? result.value : unavailable;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- owning-environment disconnection must also remove tabs from the external panel store.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- authoritative server gates reconcile persisted panels and preset selections.
   useEffect(() => {
-    if (environmentId) recordTracesGate(environmentId, server.tracesSurfaceEnabled);
-  }, [environmentId, server.tracesSurfaceEnabled]);
+    if (environmentId && AsyncResult.isSuccess(result)) {
+      recordTracesGate(environmentId, result.value.tracesSurfaceEnabled);
+      if (!result.value.promptModifiersEnabled) clearEnvironmentPresets(environmentId);
+    }
+  }, [environmentId, result]);
   return {
     resolved: AsyncResult.isSuccess(result),
+    failed: AsyncResult.isFailure(result),
     tracesSurfaceEnabled: tracesSurfaceEnabled && server.tracesSurfaceEnabled,
     promptModifiersEnabled: promptModifiersEnabled && server.promptModifiersEnabled,
   };

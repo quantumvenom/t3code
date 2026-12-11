@@ -14,7 +14,7 @@ import {
   SelectPopup,
   SelectItem,
 } from "../../components/ui/select";
-import { threadFamilies, useEnvironmentThread } from "../../state/threads";
+import { environmentThreadShells, threadFamilies, useEnvironmentThread } from "../../state/threads";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { tracesSurfaceEnabled } from "../forkExtensions";
 import { nativeTraces, type NativeTraceRow } from "./nativeTraces";
@@ -151,12 +151,14 @@ function Orchestration({ threadRef }: { threadRef: ScopedThreadRef }) {
     threadFamilies.familyAtom(threadRef.environmentId, threadRef.threadId),
   );
   const projection = Option.getOrNull(state.data);
+  const shell = useAtomValue(environmentThreadShells.threadShellAtom(threadRef));
   const rows = nativeTraces({
     threadRef,
     thread: projection?.thread ?? null,
     family: AsyncResult.isSuccess(family) ? family.value.threads : [],
     runs: projection?.runs ?? [],
     subagents: projection?.subagents ?? [],
+    pendingBackgroundTasks: shell?.pendingBackgroundTasks ?? [],
     connected: state.status === "live",
   });
   return (
@@ -482,11 +484,11 @@ export default function TracesSurface({ threadRef }: { threadRef: ScopedThreadRe
   const [prong, setProng] = useState<"native" | "working">("native");
   const [workingView, setWorkingView] = useState<"local" | "prime">("local");
   const gates = useForkExtensionGates(threadRef.environmentId);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- removes a persisted surface when its owning server disconnects the extension.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- removes a persisted surface only after an authoritative disable or build cutoff.
   useEffect(() => {
-    if (!gates.tracesSurfaceEnabled)
+    if ((!tracesSurfaceEnabled || gates.resolved) && !gates.tracesSurfaceEnabled)
       useRightPanelStore.getState().closeSurface(threadRef, "traces");
-  }, [gates.tracesSurfaceEnabled, threadRef]);
+  }, [gates.resolved, gates.tracesSurfaceEnabled, threadRef]);
   if (!tracesSurfaceEnabled || !gates.tracesSurfaceEnabled) return null;
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">

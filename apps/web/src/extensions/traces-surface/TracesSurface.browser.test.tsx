@@ -1,4 +1,5 @@
 import "~/index.css";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { expect, it, vi } from "vite-plus/test";
@@ -10,10 +11,10 @@ import TracesSurface from "./TracesSurface";
 import { openTraces } from "./index";
 import { recordTracesGate } from "../gateState";
 
-const state = vi.hoisted(() => ({ workingReads: 0, enabled: true }));
+const state = vi.hoisted(() => ({ workingReads: 0, enabled: true, resolved: true }));
 vi.mock("../serverGates", () => ({
   useForkExtensionGates: () => ({
-    resolved: true,
+    resolved: state.resolved,
     tracesSurfaceEnabled: state.enabled,
     promptModifiersEnabled: true,
   }),
@@ -23,6 +24,7 @@ vi.mock("../../state/threads", async () => {
   const Option = await import("effect/Option");
   const family = Atom.make(AsyncResult.success({ threads: [], snapshotSequence: 0 }));
   return {
+    environmentThreadShells: { threadShellAtom: () => Atom.make(null) },
     useEnvironmentThread: () => ({ data: Option.none(), status: "live" }),
     threadFamilies: { familyAtom: () => family },
   };
@@ -195,5 +197,36 @@ it("drops a persisted surface when its server disables the extension", async () 
     ).toEqual([]),
   );
   expect(screen.container.textContent).toBe("");
+  state.enabled = true;
+});
+
+it("retains a mounted cold Traces tab until an authoritative response and renders after enable", async () => {
+  state.resolved = false;
+  state.enabled = false;
+  const key = scopedThreadKey(ref);
+  useRightPanelStore.setState({
+    byThreadKey: {
+      [key]: {
+        isOpen: true,
+        activeSurfaceId: "traces",
+        surfaces: [
+          { id: "diff", kind: "diff" },
+          { id: "traces", kind: "traces" },
+        ],
+      },
+    },
+  });
+  await using screen = await render(<TracesSurface threadRef={ref} />);
+  expect(useRightPanelStore.getState().byThreadKey[key]?.activeSurfaceId).toBe("traces");
+  state.resolved = true;
+  state.enabled = true;
+  await screen.rerender(<TracesSurface threadRef={ref} />);
+  await expect.element(screen.getByText("No orchestration records yet.")).toBeVisible();
+  expect(useRightPanelStore.getState().byThreadKey[key]?.activeSurfaceId).toBe("traces");
+  state.enabled = false;
+  await screen.rerender(<TracesSurface threadRef={ref} />);
+  await vi.waitFor(() =>
+    expect(useRightPanelStore.getState().byThreadKey[key]?.activeSurfaceId).toBe("diff"),
+  );
   state.enabled = true;
 });

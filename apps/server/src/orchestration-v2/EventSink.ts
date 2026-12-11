@@ -17,6 +17,7 @@ import {
 } from "@t3tools/contracts";
 import * as ProviderCommitBatch from "./ProviderCommitBatch.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
+import { cutoffPresetEvents } from "../extensions/prompt-modifiers/livePreset.ts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -918,7 +919,7 @@ const layerBase: Layer.Layer<
           );
           const storedEvents = yield* eventStore.append({
             commandId: input.commandId,
-            events: normalized,
+            events: cutoffPresetEvents(normalized),
           });
           // A Stop that changes nothing can still queue the stop of its delegated tasks.
           const sequence =

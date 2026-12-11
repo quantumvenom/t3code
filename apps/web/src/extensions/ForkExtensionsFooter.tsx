@@ -11,7 +11,6 @@ import { openTraces } from "./traces-surface";
 import { TracesIcon } from "./traces-surface/TracesIcon";
 import { RunPresetsControl } from "./prompt-modifiers/RunPresetsControl";
 import { useForkExtensionGates } from "./serverGates";
-import { presetScope, usePresetStore } from "./prompt-modifiers/presetStore";
 
 export function ForkExtensionsFooter() {
   if (!tracesSurfaceEnabled && !promptModifiersEnabled) return null;
@@ -31,9 +30,6 @@ function EnabledFooter() {
     shownTarget?.kind === "server" ? shownTarget.threadRef.environmentId : draft?.environmentId;
   const target = shownTarget?.kind === "server" ? shownTarget.threadRef : shownTarget?.draftId;
   const gates = useForkExtensionGates(environmentId ?? null);
-  const selection = usePresetStore((state) =>
-    environmentId && target ? state.selections[presetScope(environmentId, target)] : undefined,
-  );
   return (
     <>
       {gates.tracesSurfaceEnabled && shownTarget?.kind === "server" && (
@@ -52,10 +48,9 @@ function EnabledFooter() {
           />
         </SidebarMenuItem>
       )}
-      {promptModifiersEnabled &&
-        (gates.promptModifiersEnabled || selection) &&
-        environmentId &&
-        target && <RunPresetsControl environmentId={environmentId} target={target} />}
+      {promptModifiersEnabled && gates.promptModifiersEnabled && environmentId && target && (
+        <RunPresetsControl environmentId={environmentId} target={target} />
+      )}
     </>
   );
 }

@@ -10,11 +10,15 @@ import { ForkExtensionsFooter } from "./ForkExtensionsFooter";
 import { tracesSurfaceEnabled, promptModifiersEnabled } from "./forkExtensions";
 import { openTraces, tracesLauncherActions } from "./traces-surface";
 import { recordTracesGate } from "./gateState";
+import { tracesKeybindings, tracesCommandOptions } from "./traces-surface/keybindings";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import TracesSurface from "./traces-surface/TracesSurface";
 import { presetScope, snapshotPresetForSend, usePresetStore } from "./prompt-modifiers/presetStore";
 import { reopenClosedView } from "../reopenClosedView";
-import { buildKeybindingCommandOptions } from "../components/settings/KeybindingsSettings.logic";
+import {
+  buildKeybindingRows,
+  buildKeybindingCommandOptions,
+} from "../components/settings/KeybindingsSettings.logic";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 
 vi.mock("../hooks/useShownThreadRouteTarget", () => ({
@@ -31,10 +35,16 @@ vi.mock("../state/server", async () => {
     serverEnvironment: { providersValueAtom: () => Atom.make([]) },
   };
 });
+const gateState = vi.hoisted(() => ({ disabled: false }));
 vi.mock("./serverGates", async () => {
   const flags = await import("./forkExtensions");
   return {
-    useForkExtensionGates: () => ({ ...flags, resolved: true }),
+    useForkExtensionGates: () => ({
+      ...flags,
+      promptModifiersEnabled: flags.promptModifiersEnabled && !gateState.disabled,
+      resolved: true,
+      failed: false,
+    }),
     readForkExtensionGates: async () => ({ _tag: "Success", value: flags }),
   };
 });
@@ -42,6 +52,7 @@ vi.mock("../state/threads", async () => {
   const { Atom, AsyncResult } = await import("effect/reactivity");
   const Option = await import("effect/Option");
   return {
+    environmentThreadShells: { threadShellAtom: () => Atom.make(null) },
     useEnvironmentThread: () => ({ data: Option.none(), status: "live" }),
     threadFamilies: {
       familyAtom: () => Atom.make(AsyncResult.success({ threads: [], snapshotSequence: 0 })),
@@ -149,4 +160,73 @@ it("honors startup build flags in the footer, launchers, persisted tabs and nati
     await screen.rerender(<TracesSurface threadRef={target} />);
     expect(screen.container.textContent).toBe("");
   }
+});
+
+it("hides the entire preset footer after confirmed server disable despite a saved selection", async () => {
+  const environmentId = EnvironmentId.make("local");
+  const target = { environmentId, threadId: ThreadId.make("thread") };
+  gateState.disabled = true;
+  usePresetStore.getState().select(presetScope(environmentId, target), PROCUREMENT_ORCHESTRATOR);
+  await using screen = await render(
+    <SidebarProvider>
+      <SidebarMenu>
+        <ForkExtensionsFooter />
+      </SidebarMenu>
+    </SidebarProvider>,
+  );
+  expect(screen.container.querySelector('[aria-label="Run Presets"]')).toBeNull();
+  expect(screen.container.querySelector('[aria-label="Utilities"]')).toBeNull();
+  gateState.disabled = false;
+});
+
+it("holds cold persisted Traces until the first authoritative enabled or disabled answer", async () => {
+  await using screen = await render(<div />);
+  expect(screen.container).toBeDefined();
+  for (const enabled of [true, false]) {
+    const target = {
+      environmentId: EnvironmentId.make(`cold-${enabled}`),
+      threadId: ThreadId.make("thread"),
+    };
+    const key = scopedThreadKey(target);
+    localStorage.setItem(
+      useRightPanelStore.persist.getOptions().name!,
+      JSON.stringify({
+        version: useRightPanelStore.persist.getOptions().version,
+        state: {
+          byThreadKey: {
+            [key]: {
+              isOpen: true,
+              activeSurfaceId: "traces",
+              surfaces: [
+                { id: "diff", kind: "diff" },
+                { id: "traces", kind: "traces" },
+              ],
+            },
+          },
+        },
+      }),
+    );
+    await useRightPanelStore.persist.rehydrate();
+    const pending = useRightPanelStore.getState().byThreadKey[key]!;
+    expect(pending.surfaces.map((surface) => surface.kind)).toEqual(
+      tracesSurfaceEnabled ? ["diff", "traces"] : ["diff"],
+    );
+    if (tracesSurfaceEnabled) expect(pending.activeSurfaceId).toBe("traces");
+    recordTracesGate(target.environmentId, enabled);
+    const confirmed = useRightPanelStore.getState().byThreadKey[key]!;
+    expect(confirmed.surfaces.map((surface) => surface.kind)).toEqual(
+      tracesSurfaceEnabled && enabled ? ["diff", "traces"] : ["diff"],
+    );
+    expect(confirmed.activeSurfaceId).toBe(tracesSurfaceEnabled && enabled ? "traces" : "diff");
+  }
+});
+
+it("omits disabled Traces and its shortcut from displayed Settings rows and picker", () => {
+  const rows = buildKeybindingRows(tracesKeybindings(DEFAULT_RESOLVED_KEYBINDINGS, false));
+  expect(rows.some((row) => row.command === "traces.open" || row.key === "mod+shift+y")).toBe(
+    false,
+  );
+  expect(
+    tracesCommandOptions(buildKeybindingCommandOptions(DEFAULT_RESOLVED_KEYBINDINGS), false),
+  ).not.toContain("traces.open");
 });

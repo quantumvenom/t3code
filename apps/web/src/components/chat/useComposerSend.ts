@@ -1,6 +1,10 @@
 import * as Equal from "effect/Equal";
 import { withPresetContext } from "~/extensions/prompt-modifiers/presetContext";
-import { snapshotPresetForSend, presetSendError } from "~/extensions/prompt-modifiers/presetStore";
+import {
+  snapshotPreset,
+  snapshotPresetForSend,
+  presetSendError,
+} from "~/extensions/prompt-modifiers/presetStore";
 import { msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
@@ -1014,6 +1018,7 @@ export function useComposerSend(input: ComposerSendInput) {
       );
       return;
     }
+    const presetAtSend = snapshotPreset(environmentId, composerDraftTarget);
     const threadIdForSend = activeThread.id;
     const sendSnapshot = snapshotComposerSend({
       prompt: promptForSend,
@@ -1174,6 +1179,8 @@ export function useComposerSend(input: ComposerSendInput) {
       composerDraftTarget,
       messageTextForSend,
       approvalFeedbackTarget !== undefined || (sendCtx?.shownPendingApprovalIds.length ?? 0) > 0,
+      ctxSelectedModelSelection.instanceId,
+      presetAtSend,
     ).finally(() => {
       sendInFlightRef.current = false;
     });

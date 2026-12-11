@@ -1,6 +1,11 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m as resolveMessage } from "~/i18n/messages";
 import { useEnvironmentScope } from "../../state/session";
+import { useForkExtensionGates } from "../../extensions/serverGates";
+import {
+  tracesKeybindings,
+  tracesCommandOptions,
+} from "../../extensions/traces-surface/keybindings";
 import { useEnvironmentsWithScope, readEnvironmentScope } from "../../state/session";
 import {
   ChevronDownIcon,
@@ -1506,11 +1511,18 @@ function keybindingAnchorIds(rows: ReturnType<typeof buildKeybindingRows>) {
 // Cache rows in a separate hook so the compiler does not rebuild them per search keystroke.
 function useKeybindingCatalog() {
   const sendShortcut = useClientSettings((settings) => settings.sendShortcut);
-  const serverKeybindings = useSettingsScope().environment?.serverConfig?.keybindings;
-  const merged = mergeWithDefaultKeybindings(serverKeybindings ?? []);
+  const environment = useSettingsScope().environment;
+  const gates = useForkExtensionGates(environment?.environmentId ?? null);
+  const merged = tracesKeybindings(
+    mergeWithDefaultKeybindings(environment?.serverConfig?.keybindings ?? []),
+    gates.tracesSurfaceEnabled,
+  );
   const m = useMessages();
   return {
-    commandOptions: buildKeybindingCommandOptions(merged, m),
+    commandOptions: tracesCommandOptions(
+      buildKeybindingCommandOptions(merged, m),
+      gates.tracesSurfaceEnabled,
+    ),
     allRows: buildKeybindingRows(merged, navigator.platform, sendShortcut, m),
   };
 }

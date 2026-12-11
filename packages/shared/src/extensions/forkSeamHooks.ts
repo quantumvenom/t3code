@@ -242,14 +242,6 @@ export const forkSeamHooks: Readonly<Record<string, ReadonlyArray<ForkSeamHook>>
     {
       file: "apps/web/src/components/chat/RightPanelSurfaceContent.tsx",
       before:
-        'import { lazy, Suspense } from "react";\nimport { LinkedThreadPane } from "./LinkedThreadPane";',
-      after:
-        'import { lazy, Suspense } from "react";\nimport { tracesAllowed } from "~/extensions/gateState";\nimport { LinkedThreadPane } from "./LinkedThreadPane";',
-      count: 1,
-    },
-    {
-      file: "apps/web/src/components/chat/RightPanelSurfaceContent.tsx",
-      before:
         'const DiffPanel = lazy(() => import("../DiffPanel"));\nconst DevicePanel = lazy(() =>',
       after:
         'const DiffPanel = lazy(() => import("../DiffPanel"));\nconst TracesSurface = lazy(() => import("~/extensions/traces-surface/TracesSurface"));\nconst DevicePanel = lazy(() =>',
@@ -259,7 +251,7 @@ export const forkSeamHooks: Readonly<Record<string, ReadonlyArray<ForkSeamHook>>
       file: "apps/web/src/components/chat/RightPanelSurfaceContent.tsx",
       before: '  switch (surface.kind) {\n    case "preview":',
       after:
-        '  switch (surface.kind) {\n    case "traces":\n      return tracesAllowed(threadRef.environmentId) && visible ? (\n        <Suspense fallback={null}>\n          <TracesSurface threadRef={threadRef} />\n        </Suspense>\n      ) : null;\n    case "preview":',
+        '  switch (surface.kind) {\n    case "traces":\n      return visible ? (\n        <Suspense fallback={null}>\n          <TracesSurface threadRef={threadRef} />\n        </Suspense>\n      ) : null;\n    case "preview":',
       count: 1,
     },
   ],
@@ -268,7 +260,14 @@ export const forkSeamHooks: Readonly<Record<string, ReadonlyArray<ForkSeamHook>>
       file: "apps/web/src/components/chat/useComposerSend.ts",
       before: 'import * as Equal from "effect/Equal";\nimport { msg } from "gt-react";',
       after:
-        'import * as Equal from "effect/Equal";\nimport { withPresetContext } from "~/extensions/prompt-modifiers/presetContext";\nimport { snapshotPresetForSend, presetSendError } from "~/extensions/prompt-modifiers/presetStore";\nimport { msg } from "gt-react";',
+        'import * as Equal from "effect/Equal";\nimport { withPresetContext } from "~/extensions/prompt-modifiers/presetContext";\nimport {\n  snapshotPreset,\n  snapshotPresetForSend,\n  presetSendError,\n} from "~/extensions/prompt-modifiers/presetStore";\nimport { msg } from "gt-react";',
+      count: 1,
+    },
+    {
+      file: "apps/web/src/components/chat/useComposerSend.ts",
+      before: "    }\n    const threadIdForSend = activeThread.id;",
+      after:
+        "    }\n    const presetAtSend = snapshotPreset(environmentId, composerDraftTarget);\n    const threadIdForSend = activeThread.id;",
       count: 1,
     },
     {
@@ -276,7 +275,7 @@ export const forkSeamHooks: Readonly<Record<string, ReadonlyArray<ForkSeamHook>>
       before:
         "    const messageIdForSend = newMessageId();\n    const messageCreatedAt = new Date().toISOString();",
       after:
-        "    const messageIdForSend = newMessageId();\n    sendInFlightRef.current = true;\n    const runPresetSnapshot = await snapshotPresetForSend(\n      environmentId,\n      composerDraftTarget,\n      messageTextForSend,\n      approvalFeedbackTarget !== undefined || (sendCtx?.shownPendingApprovalIds.length ?? 0) > 0,\n    ).finally(() => {\n      sendInFlightRef.current = false;\n    });\n    if (runPresetSnapshot.error) {\n      setThreadError(threadIdForSend, presetSendError(runPresetSnapshot.error));\n      return;\n    }\n    const messageCreatedAt = new Date().toISOString();",
+        "    const messageIdForSend = newMessageId();\n    sendInFlightRef.current = true;\n    const runPresetSnapshot = await snapshotPresetForSend(\n      environmentId,\n      composerDraftTarget,\n      messageTextForSend,\n      approvalFeedbackTarget !== undefined || (sendCtx?.shownPendingApprovalIds.length ?? 0) > 0,\n      ctxSelectedModelSelection.instanceId,\n      presetAtSend,\n    ).finally(() => {\n      sendInFlightRef.current = false;\n    });\n    if (runPresetSnapshot.error) {\n      setThreadError(threadIdForSend, presetSendError(runPresetSnapshot.error));\n      return;\n    }\n    const messageCreatedAt = new Date().toISOString();",
       count: 1,
     },
     {
@@ -292,6 +291,39 @@ export const forkSeamHooks: Readonly<Record<string, ReadonlyArray<ForkSeamHook>>
         "              text: outgoingMessageText,\n              context: buildOutgoingMessageContext(\n                boundAttachmentIds(turnAttachmentsResult.value, composerAttachmentsSnapshot),\n              ),",
       after:
         "              text: outgoingMessageText,\n              context: withPresetContext(\n                buildOutgoingMessageContext(\n                  boundAttachmentIds(turnAttachmentsResult.value, composerAttachmentsSnapshot),\n                ),\n                runPresetSnapshot.preset,\n              ),",
+      count: 1,
+    },
+  ],
+  "apps/web/src/components/chat/ChatComposer.tsx": [
+    {
+      file: "apps/web/src/components/chat/ChatComposer.tsx",
+      before: 'import { copySnapshot } from "./copySnapshot";',
+      after:
+        'import { useRecordPresetParent } from "~/extensions/prompt-modifiers/parentProvider";\nimport { copySnapshot } from "./copySnapshot";',
+      count: 1,
+    },
+    {
+      file: "apps/web/src/components/chat/ChatComposer.tsx",
+      before: "  });\n  const noProviderAvailable =",
+      after:
+        "  });\n  useRecordPresetParent(environmentId, composerDraftTarget, selectedInstanceId);\n  const noProviderAvailable =",
+      count: 1,
+    },
+  ],
+  "apps/web/src/components/chat/useQueuedRunEdit.ts": [
+    {
+      file: "apps/web/src/components/chat/useQueuedRunEdit.ts",
+      before:
+        'import { collectComposerPromptInlineTokens } from "../../composer-editor-mentions";\nimport { buildMessageContext, isResponseContextRecord } from "../../lib/composerContextRecords";',
+      after:
+        'import { collectComposerPromptInlineTokens } from "../../composer-editor-mentions";\nimport { queuedPresetMetadata } from "~/extensions/prompt-modifiers/presetContext";\nimport { buildMessageContext, isResponseContextRecord } from "../../lib/composerContextRecords";',
+      count: 1,
+    },
+    {
+      file: "apps/web/src/components/chat/useQueuedRunEdit.ts",
+      before: "          context: {\n            version: 1,",
+      after:
+        "          context: {\n            ...queuedPresetMetadata(editing.context),\n            version: 1,",
       count: 1,
     },
   ],
@@ -315,6 +347,14 @@ export const forkSeamHooks: Readonly<Record<string, ReadonlyArray<ForkSeamHook>>
   "apps/web/src/components/settings/KeybindingsSettings.logic.ts": [
     {
       file: "apps/web/src/components/settings/KeybindingsSettings.logic.ts",
+      before:
+        '    sendShortcut === "mod-enter-multiline" ? [false, true] : [sendShortcut === "mod-enter"];\n  const previewLabels = keybindings.map(() => new Set<string>());',
+      after:
+        '    sendShortcut === "mod-enter-multiline" ? [false, true] : [sendShortcut === "mod-enter"];\n  keybindings = tracesKeybindings(keybindings);\n  const previewLabels = keybindings.map(() => new Set<string>());',
+      count: 1,
+    },
+    {
+      file: "apps/web/src/components/settings/KeybindingsSettings.logic.ts",
       before: "  }\n  return [...commands].toSorted((left, right) =>",
       after:
         '  }\n  if (!tracesSurfaceEnabled) commands.delete("traces.open");\n  return [...commands].toSorted((left, right) =>',
@@ -331,7 +371,8 @@ export const forkSeamHooks: Readonly<Record<string, ReadonlyArray<ForkSeamHook>>
     {
       file: "apps/web/src/components/settings/KeybindingsSettings.logic.ts",
       before: "}",
-      after: '}\nimport { tracesSurfaceEnabled } from "../../extensions/forkExtensions";',
+      after:
+        '}\nimport { tracesSurfaceEnabled } from "../../extensions/forkExtensions";\nimport { tracesKeybindings } from "../../extensions/traces-surface/keybindings";',
       count: 1,
     },
   ],
@@ -389,9 +430,143 @@ export const forkSeamHooks: Readonly<Record<string, ReadonlyArray<ForkSeamHook>>
     },
     {
       file: "apps/server/src/orchestration-v2/Orchestrator.ts",
-      before: "  ) {\n    yield* ensureWithinTurnInputLimit(command, command.text);",
+      before: "    );\n    if (command.steerFollowUpOfRunId !== undefined) {",
       after:
-        "  ) {\n    command = yield* acceptRunPreset(command).pipe(mapDispatchError(command));\n    yield* ensureWithinTurnInputLimit(command, command.text);",
+        "    );\n    command = yield* acceptRunPreset(\n      command,\n      (command.modelSelection ?? projection.thread.modelSelection).instanceId,\n    ).pipe(mapDispatchError(command));\n    if (command.steerFollowUpOfRunId !== undefined) {",
+      count: 1,
+    },
+    {
+      file: "apps/server/src/orchestration-v2/Orchestrator.ts",
+      before: "    }\n    const editedAttachments =",
+      after:
+        "    }\n    const acceptedQueuedPreset = yield* acceptRunPreset(\n      {\n        text: command.text,\n        context: command.context ?? queuedMessage.context,\n        createdBy: queuedMessage.createdBy,\n      },\n      modelSelection.instanceId,\n    ).pipe(mapDispatchError(command));\n    command = { ...command, context: acceptedQueuedPreset.context };\n    const editedAttachments =",
+      count: 1,
+    },
+  ],
+  "apps/server/src/orchestration-v2/EventSink.ts": [
+    {
+      file: "apps/server/src/orchestration-v2/EventSink.ts",
+      before:
+        'import * as ThreadViewers from "./ThreadViewers.ts";\nimport * as Context from "effect/Context";',
+      after:
+        'import * as ThreadViewers from "./ThreadViewers.ts";\nimport { cutoffPresetEvents } from "../extensions/prompt-modifiers/livePreset.ts";\nimport * as Context from "effect/Context";',
+      count: 1,
+    },
+    {
+      file: "apps/server/src/orchestration-v2/EventSink.ts",
+      before:
+        "            commandId: input.commandId,\n            events: normalized,\n          });",
+      after:
+        "            commandId: input.commandId,\n            events: cutoffPresetEvents(normalized),\n          });",
+      count: 1,
+    },
+  ],
+  "apps/server/src/orchestration-v2/ProviderTurnStartService.ts": [
+    {
+      file: "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
+      before: 'import * as Cause from "effect/Cause";\nimport * as Context from "effect/Context";',
+      after:
+        'import * as Cause from "effect/Cause";\nimport { makePresetCompilation } from "../extensions/prompt-modifiers/acceptPreset.ts";\nimport * as Context from "effect/Context";',
+      count: 1,
+    },
+    {
+      file: "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
+      before:
+        "    const eventSink = yield* EventSink.EventSinkV2;\n    const turnAnalytics = yield* ProviderUsageAnalytics.ProviderTurnAnalytics;",
+      after:
+        "    const eventSink = yield* EventSink.EventSinkV2;\n    const compileRunPreset = yield* makePresetCompilation;\n    const turnAnalytics = yield* ProviderUsageAnalytics.ProviderTurnAnalytics;",
+      count: 1,
+    },
+    {
+      file: "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
+      before:
+        '            turnInput.resume && prompted && userText === "" ? RESUME_PROMPT : userText;\n          const text = slashCommand ? userText : withInlineContext(context, requestText);\n          const operation =',
+      after:
+        '            turnInput.resume && prompted && userText === "" ? RESUME_PROMPT : userText;\n          const text =\n            compact || slashCommand\n              ? userText\n              : yield* compileRunPreset(\n                  providerMessage,\n                  run.providerInstanceId,\n                  withInlineContext(context, requestText),\n                );\n          const operation =',
+      count: 1,
+    },
+    {
+      file: "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
+      before:
+        "      );\n      const deliverySession = carriesPendingContext\n        ? makeDeliverySession(session, startWithHandoffs)\n        : session;\n      return runExecution.startRootRun({",
+      after:
+        "      );\n      const deliverySession =\n        carriesPendingContext || providerMessage.context?.forkRunPreset !== undefined\n          ? makeDeliverySession(session, startWithHandoffs)\n          : session;\n      return runExecution.startRootRun({",
+      count: 1,
+    },
+  ],
+  "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts": [
+    {
+      file: "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
+      before: 'import * as NodeCrypto from "@effect/platform-node/NodeCrypto";',
+      after:
+        'import { worktreeFixturePaths } from "../extensions/prompt-modifiers/worktreeFixturePaths.testkit.ts";\nimport * as NodeCrypto from "@effect/platform-node/NodeCrypto";',
+      count: 1,
+    },
+    {
+      file: "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
+      before: "  Layer.mergeAll(\n    Path.layer,\n    NodeCrypto.layer,",
+      after: "  Layer.mergeAll(\n    worktreeFixturePaths(worktreesDir),\n    NodeCrypto.layer,",
+      count: 1,
+    },
+  ],
+  "apps/server/src/orchestration-v2/ProviderTurnControlService.ts": [
+    {
+      file: "apps/server/src/orchestration-v2/ProviderTurnControlService.ts",
+      before:
+        'import type * as DateTime from "effect/DateTime";\nimport * as Context from "effect/Context";',
+      after:
+        'import type * as DateTime from "effect/DateTime";\nimport { makePresetCompilation } from "../extensions/prompt-modifiers/acceptPreset.ts";\nimport * as Context from "effect/Context";',
+      count: 1,
+    },
+    {
+      file: "apps/server/src/orchestration-v2/ProviderTurnControlService.ts",
+      before:
+        "    const eventSink = yield* EventSink.EventSinkV2;\n    const projections = yield* ProjectionStore.ProjectionStoreV2;",
+      after:
+        "    const eventSink = yield* EventSink.EventSinkV2;\n    const compileRunPreset = yield* makePresetCompilation;\n    const projections = yield* ProjectionStore.ProjectionStoreV2;",
+      count: 1,
+    },
+    {
+      file: "apps/server/src/orchestration-v2/ProviderTurnControlService.ts",
+      before:
+        "                messageId: message.id,\n                text: withMessageSenderNote(\n                  message,\n                  projectComposerContextForProvider({\n                    text: message.text,\n                    records: message.context?.records ?? [],\n                  }),\n                ),",
+      after:
+        '                messageId: message.id,\n                text: yield* compileRunPreset(\n                  message,\n                  loaded.providerThread.providerInstanceId,\n                  withMessageSenderNote(\n                    message,\n                    projectComposerContextForProvider({\n                      text: message.text,\n                      records: message.context?.records ?? [],\n                    }),\n                  ),\n                ).pipe(\n                  Effect.mapError(\n                    (cause) =>\n                      new ProviderTurnControlError({\n                        threadId: input.threadId,\n                        operation: "steer",\n                        providerTurnId: input.providerTurnId,\n                        cause,\n                      }),\n                  ),\n                ),',
+      count: 1,
+    },
+  ],
+  "apps/server/src/mcp/OrchestratorMcpService.ts": [
+    {
+      file: "apps/server/src/mcp/OrchestratorMcpService.ts",
+      before: "import {",
+      after:
+        'import { presetDelegateDefaults } from "../extensions/prompt-modifiers/delegateDefaults.ts";\nimport {',
+      count: 1,
+    },
+    {
+      file: "apps/server/src/mcp/OrchestratorMcpService.ts",
+      before:
+        "      const providers = yield* loadProviders;\n      const key = yield* requestKey(input.clientRequestId);",
+      after:
+        '      const providers = yield* loadProviders;\n      input = yield* presetDelegateDefaults(input, parentRun.providerInstanceId, providers, () =>\n        threadManagement\n          .getThreadRecords(parent.thread.id, ["messages"], {\n            messageIds: [parentRun.userMessageId],\n          })\n          .pipe(\n            Effect.map(\n              (records) =>\n                records.messages?.find((message) => message.id === parentRun.userMessageId)\n                  ?.context,\n            ),\n            Effect.mapError(threadManagementFailure),\n          ),\n      );\n      const key = yield* requestKey(input.clientRequestId);',
+      count: 1,
+    },
+  ],
+  "apps/web/src/components/settings/KeybindingsSettings.tsx": [
+    {
+      file: "apps/web/src/components/settings/KeybindingsSettings.tsx",
+      before:
+        'import { useEnvironmentScope } from "../../state/session";\nimport { useEnvironmentsWithScope, readEnvironmentScope } from "../../state/session";',
+      after:
+        'import { useEnvironmentScope } from "../../state/session";\nimport { useForkExtensionGates } from "../../extensions/serverGates";\nimport {\n  tracesKeybindings,\n  tracesCommandOptions,\n} from "../../extensions/traces-surface/keybindings";\nimport { useEnvironmentsWithScope, readEnvironmentScope } from "../../state/session";',
+      count: 1,
+    },
+    {
+      file: "apps/web/src/components/settings/KeybindingsSettings.tsx",
+      before:
+        "  const sendShortcut = useClientSettings((settings) => settings.sendShortcut);\n  const serverKeybindings = useSettingsScope().environment?.serverConfig?.keybindings;\n  const merged = mergeWithDefaultKeybindings(serverKeybindings ?? []);\n  const m = useMessages();\n  return {\n    commandOptions: buildKeybindingCommandOptions(merged, m),\n    allRows: buildKeybindingRows(merged, navigator.platform, sendShortcut, m),",
+      after:
+        "  const sendShortcut = useClientSettings((settings) => settings.sendShortcut);\n  const environment = useSettingsScope().environment;\n  const gates = useForkExtensionGates(environment?.environmentId ?? null);\n  const merged = tracesKeybindings(\n    mergeWithDefaultKeybindings(environment?.serverConfig?.keybindings ?? []),\n    gates.tracesSurfaceEnabled,\n  );\n  const m = useMessages();\n  return {\n    commandOptions: tracesCommandOptions(\n      buildKeybindingCommandOptions(merged, m),\n      gates.tracesSurfaceEnabled,\n    ),\n    allRows: buildKeybindingRows(merged, navigator.platform, sendShortcut, m),",
       count: 1,
     },
   ],

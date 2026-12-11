@@ -49,7 +49,7 @@ const safePath = (value: string) => {
 };
 // Read authorization is independent of any future card/overlay write permission.
 const localPath = (path: string) => !/^[\\/]{2}/.test(path) && !path.includes("://");
-const allowedRoots = () => {
+const configuredRoots = () => {
   try {
     const value: unknown = JSON.parse(process.env.T3_FORK_TRACES_ALLOWED_ROOTS ?? "[]");
     return Array.isArray(value)
@@ -62,6 +62,37 @@ const allowedRoots = () => {
     return [];
   }
 };
+interface ApprovedAnchor {
+  readonly canonicalPath: string;
+  readonly dev: number;
+  readonly ino: number;
+}
+async function loadAnchors(): Promise<ReadonlyArray<ApprovedAnchor>> {
+  const anchors: ApprovedAnchor[] = [];
+  for (const entry of configuredRoots()) {
+    try {
+      safePath(entry);
+      const canonicalPath = await NodeFSP.realpath(entry);
+      if (NodePath.resolve(entry) !== canonicalPath || !localPath(canonicalPath)) continue;
+      const info = await NodeFSP.stat(canonicalPath);
+      if (info.isDirectory()) anchors.push({ canonicalPath, dev: info.dev, ino: info.ino });
+    } catch {
+      // An invalid configured anchor grants no access until the service is initialized again.
+    }
+  }
+  return anchors;
+}
+async function verifyAnchor(anchor: ApprovedAnchor) {
+  try {
+    const canonical = await NodeFSP.realpath(anchor.canonicalPath);
+    const info = await NodeFSP.stat(anchor.canonicalPath);
+    if (canonical === anchor.canonicalPath && info.dev === anchor.dev && info.ino === anchor.ino)
+      return;
+  } catch {
+    return fail("invalid_request");
+  }
+  return fail("invalid_request");
+}
 const sameFile = (a: import("node:fs").Stats, b: import("node:fs").Stats) =>
   a.dev === b.dev &&
   a.ino === b.ino &&
@@ -134,6 +165,7 @@ interface ResolvedRegistry {
 async function resolveRegistry(
   workspace: string,
   signal: AbortSignal,
+  anchors: ReadonlyArray<ApprovedAnchor>,
   selectedSourceId?: string,
 ): Promise<ResolvedRegistry> {
   assertEnabled();
@@ -180,7 +212,7 @@ async function resolveRegistry(
       safePath(dataset.root);
       const requested = NodePath.resolve(root, dataset.root);
       const sourceId = digest(`${root}\0${name}\0${dataset.root}`);
-      const hosts = allowedRoots().filter((host) => inside(host, requested));
+      const hosts = anchors.filter((host) => inside(host.canonicalPath, requested));
       const authorized = localPath(dataset.root) && (inside(root, requested) || hosts.length > 0);
       let status: TraceSource["status"] = authorized ? "ready" : "forbidden";
       if (
@@ -191,14 +223,14 @@ async function resolveRegistry(
           const canonical = await NodeFSP.realpath(requested);
           let approved = inside(root, canonical);
           for (const host of hosts) {
-            const hostCanonical = await NodeFSP.realpath(host);
-            if (localPath(hostCanonical) && inside(hostCanonical, canonical)) approved = true;
+            await verifyAnchor(host);
+            if (inside(host.canonicalPath, canonical)) approved = true;
           }
           if (!localPath(canonical) || !approved) status = "forbidden";
           else if (!(await NodeFSP.stat(canonical)).isDirectory()) status = "unavailable";
           else roots.set(sourceId, canonical);
-        } catch {
-          status = "unavailable";
+        } catch (cause) {
+          status = isTracesUnavailable(cause) ? "forbidden" : "unavailable";
         }
       }
       sources.push({ sourceId, name, status, primeRunId: dataset.prime_run_id ?? null });
@@ -227,8 +259,19 @@ async function resolveRegistry(
   }
 }
 
-async function sourceRoot(workspace: string, sourceId: string, signal: AbortSignal) {
-  const registry = await resolveRegistry(workspace, signal, sourceId);
+async function sourceRoot(
+  workspace: string,
+  sourceId: string,
+  signal: AbortSignal,
+  anchors: ReadonlyArray<ApprovedAnchor>,
+) {
+  const registry = await resolveRegistry(workspace, signal, anchors, sourceId);
+  if (
+    registry.resolution.sources.some(
+      (source) => source.sourceId === sourceId && source.status === "forbidden",
+    )
+  )
+    return fail("invalid_request");
   return registry.roots.get(sourceId) ?? fail("not_found");
 }
 
@@ -263,8 +306,9 @@ async function list(
   sourceId: string,
   cursor: string | undefined,
   signal: AbortSignal,
+  anchors: ReadonlyArray<ApprovedAnchor>,
 ): Promise<TracePage> {
-  const root = await sourceRoot(workspace, sourceId, signal);
+  const root = await sourceRoot(workspace, sourceId, signal, anchors);
   const { files, fingerprint } = await inventory(root, signal);
   let fileIndex = 0;
   let offset = 0;
@@ -299,7 +343,9 @@ async function list(
       const end = newline === -1 ? bytes.length : newline;
       if (newline === -1 && offset + bytes.length < size) {
         const retry =
-          !discarding && start > 0 && bytes.length - start <= TRACE_READ_LIMITS.lineBytes;
+          !discarding &&
+          (start > 0 || remaining + bytes.length < TRACE_READ_LIMITS.requestBytes) &&
+          bytes.length - start <= TRACE_READ_LIMITS.lineBytes;
         return {
           items,
           nextCursor: token([
@@ -379,8 +425,9 @@ async function detail(
   sourceId: string,
   traceId: string,
   signal: AbortSignal,
+  anchors: ReadonlyArray<ApprovedAnchor>,
 ): Promise<TraceDetail> {
-  const root = await sourceRoot(workspace, sourceId, signal);
+  const root = await sourceRoot(workspace, sourceId, signal, anchors);
   const [file, offset, length, hash] = decodeToken(traceId);
   if (
     typeof file !== "string" ||
@@ -428,14 +475,22 @@ const read = <A>(operation: (signal: AbortSignal) => Promise<A>) =>
       isTracesUnavailable(cause) ? cause : new TracesUnavailable({ reason: "unavailable" }),
   });
 
-export const layer = Layer.succeed(TracesService, {
-  resolve: Effect.fn("TracesService.resolve")((workspace) =>
-    read((signal) => resolveRegistry(workspace, signal).then((result) => result.resolution)),
-  ),
-  list: Effect.fn("TracesService.list")((workspace, sourceId, cursor) =>
-    read((signal) => list(workspace, sourceId, cursor, signal)),
-  ),
-  detail: Effect.fn("TracesService.detail")((workspace, sourceId, traceId) =>
-    read((signal) => detail(workspace, sourceId, traceId, signal)),
-  ),
-});
+export const layer = Layer.effect(
+  TracesService,
+  Effect.gen(function* () {
+    const anchors = yield* Effect.promise(loadAnchors);
+    return TracesService.of({
+      resolve: Effect.fn("TracesService.resolve")((workspace) =>
+        read((signal) =>
+          resolveRegistry(workspace, signal, anchors).then((result) => result.resolution),
+        ),
+      ),
+      list: Effect.fn("TracesService.list")((workspace, sourceId, cursor) =>
+        read((signal) => list(workspace, sourceId, cursor, signal, anchors)),
+      ),
+      detail: Effect.fn("TracesService.detail")((workspace, sourceId, traceId) =>
+        read((signal) => detail(workspace, sourceId, traceId, signal, anchors)),
+      ),
+    });
+  }),
+);

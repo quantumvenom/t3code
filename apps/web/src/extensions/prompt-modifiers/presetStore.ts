@@ -87,6 +87,12 @@ export const usePresetStore = create<PresetState>()(
   ),
 );
 
+export function clearEnvironmentPresets(environmentId: string) {
+  const state = usePresetStore.getState();
+  for (const scope of Object.keys(state.selections))
+    if (scope.startsWith(`[${JSON.stringify(environmentId)},`)) state.select(scope, null);
+}
+
 export const presetsForEnvironment = (
   environmentId: string,
   definitions: PresetState["definitions"],
@@ -136,9 +142,11 @@ export async function snapshotPresetForSend(
   target: ComposerThreadTarget,
   text: string,
   nativeControl = false,
+  parentInstanceId?: string,
+  pinned = snapshotPreset(environmentId, target),
 ): Promise<PresetSendSnapshot> {
   if (nativeControl || text.trimStart().startsWith("/")) return { preset: null };
-  const snapshot = snapshotPreset(environmentId, target);
+  const snapshot = pinned;
   if (snapshot.preset === null) return snapshot;
   const draft = useComposerDraftStore.getState().getComposerDraft(target);
   const gates = await readForkExtensionGates(environmentId);
@@ -150,8 +158,16 @@ export async function snapshotPresetForSend(
     return { preset: null };
   }
   const current = snapshotPreset(environmentId, target);
-  if (current.error || !current.preset) return current;
+  if (
+    snapshot.error ||
+    current.error ||
+    current.preset?.id !== snapshot.preset?.id ||
+    current.preset?.revision !== snapshot.preset?.revision
+  )
+    return { error: "stale" };
+  if (!snapshot.preset) return snapshot;
+
   const providers = appAtomRegistry.get(serverEnvironment.providersValueAtom(environmentId)) ?? [];
-  const validated = validatePresetCapabilities(current.preset, providers);
+  const validated = validatePresetCapabilities(snapshot.preset, providers, parentInstanceId);
   return validated ? { preset: validated } : { error: "capabilities" };
 }

@@ -19,3 +19,7 @@ export function withPresetContext(
 ): OrchestrationMessageContext | undefined {
   return preset ? { ...(context ?? { version: 1, records: [] }), forkRunPreset: preset } : context;
 }
+
+export function queuedPresetMetadata(context: OrchestrationMessageContext | undefined) {
+  return context?.forkRunPreset ? { forkRunPreset: context.forkRunPreset } : {};
+}

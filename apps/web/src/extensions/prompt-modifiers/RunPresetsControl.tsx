@@ -27,6 +27,7 @@ import {
 import { usePresetStore, presetScope, presetsForEnvironment } from "./presetStore";
 import { PromptModifiersPill } from "./PromptModifiersPill";
 import { serverEnvironment } from "../../state/server";
+import { usePresetParentProvider } from "./parentProvider";
 
 export function RunPresetsControl({
   environmentId,
@@ -50,6 +51,7 @@ function ScopedControl({
 }) {
   const gt = useGT();
   const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? [];
+  const parentInstanceId = usePresetParentProvider(environmentId, target);
   const choices = presetRoleChoices(providers);
   const [open, setOpen] = useState(false);
   const definitions = usePresetStore((state) => state.definitions);
@@ -73,7 +75,7 @@ function ScopedControl({
     document.querySelector<HTMLElement>('[data-lexical-editor="true"]')?.focus();
   };
   const added = presetInstructions(
-    validatePresetCapabilities(preview, providers) ?? preview,
+    validatePresetCapabilities(preview, providers, parentInstanceId) ?? preview,
     draft,
   );
   return (
@@ -394,7 +396,10 @@ function ScopedControl({
                           revision:
                             (presets.find((preset) => preset.id === editor.id)?.revision ?? 0) + 1,
                         });
-                        if (!preset || !validatePresetCapabilities(preset, providers)) {
+                        if (
+                          !preset ||
+                          !validatePresetCapabilities(preset, providers, parentInstanceId)
+                        ) {
                           setError(true);
                           return;
                         }
@@ -449,7 +454,11 @@ function ScopedControl({
                   <Button
                     size="xs"
                     onClick={() => {
-                      const validated = validatePresetCapabilities(preview, providers);
+                      const validated = validatePresetCapabilities(
+                        preview,
+                        providers,
+                        parentInstanceId,
+                      );
                       if (!validated) {
                         setError(true);
                         setEditing(true);

@@ -202,6 +202,90 @@ describe("working trace read boundary", () => {
       }),
   );
 
+  it.effect("pins canonical allowlist anchors and refuses redirected or replaced anchors", () =>
+    Effect.gen(function* () {
+      const workspace = yield* fixture;
+      const outside = yield* fixture;
+      const anchor = NodePath.join(outside, "approved");
+      const other = NodePath.join(outside, "other");
+      const alias = NodePath.join(outside, "alias");
+      yield* Effect.promise(async () => {
+        await NodeFSP.mkdir(anchor);
+        await NodeFSP.mkdir(other);
+        await NodeFSP.symlink(anchor, alias, "junction");
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+      yield* write(
+        NodePath.join(workspace, ".t3/trace-pointers.json"),
+        JSON.stringify({ version: 1, active: "data", datasets: { data: { root: alias } } }),
+      );
+      vi.stubEnv("T3_FORK_TRACES_ALLOWED_ROOTS", JSON.stringify([alias]));
+      expect((yield* service((traces) => traces.resolve(workspace))).sources[0]?.status).toBe(
+        "forbidden",
+      );
+      yield* write(
+        NodePath.join(workspace, ".t3/trace-pointers.json"),
+        JSON.stringify({ version: 1, active: "data", datasets: { data: { root: anchor } } }),
+      );
+      vi.stubEnv("T3_FORK_TRACES_ALLOWED_ROOTS", JSON.stringify([anchor]));
+      yield* service((traces) =>
+        Effect.gen(function* () {
+          const approved = yield* traces.resolve(workspace);
+          expect(approved.sources[0]?.status).toBe("ready");
+          yield* Effect.promise(async () => {
+            await NodeFSP.rename(anchor, anchor + "-original");
+            await NodeFSP.symlink(other, anchor, "junction");
+          });
+          expect((yield* traces.resolve(workspace)).sources[0]?.status).toBe("forbidden");
+          expect(
+            yield* Effect.flip(traces.list(workspace, approved.sources[0]!.sourceId)),
+          ).toMatchObject({ reason: "invalid_request" });
+          yield* Effect.promise(async () => {
+            await NodeFSP.unlink(anchor);
+            await NodeFSP.mkdir(anchor);
+          });
+          expect((yield* traces.resolve(workspace)).sources[0]?.status).toBe("forbidden");
+          expect(
+            yield* Effect.flip(traces.list(workspace, approved.sources[0]!.sourceId)),
+          ).toMatchObject({ reason: "invalid_request" });
+        }),
+      );
+    }),
+  );
+
+  it.effect("retries the exact first row of the next file when only eight page bytes remain", () =>
+    Effect.gen(function* () {
+      const workspace = yield* fixture;
+      const first = '{"trace_id":"first"}\n';
+      yield* write(
+        NodePath.join(workspace, "curated/a.jsonl"),
+        first +
+          "x".repeat(TracesService.TRACE_READ_LIMITS.requestBytes - 8 - first.length - 1) +
+          "\n",
+      );
+      yield* write(
+        NodePath.join(workspace, "curated/b.jsonl"),
+        '{"trace_id":"second"}\n{"trace_id":"third"}\n',
+      );
+      const resolved = yield* service((traces) => traces.resolve(workspace));
+      const source = resolved.sources[0]!.sourceId;
+      const page1 = yield* service((traces) => traces.list(workspace, source));
+      expect(page1.items.map((row) => row.trace_id)).toEqual(["first"]);
+      expect(JSON.parse(Buffer.from(page1.nextCursor!, "base64url").toString()).slice(1)).toEqual([
+        1,
+        0,
+        false,
+      ]);
+      const page2 = yield* service((traces) => traces.list(workspace, source, page1.nextCursor!));
+      expect([...page1.items, ...page2.items].map((row) => row.trace_id)).toEqual([
+        "first",
+        "second",
+        "third",
+      ]);
+      expect(page2.nextCursor).toBeNull();
+    }),
+  );
+
   it.effect("rejects a different open handle even when the canonical pathname is unchanged", () =>
     Effect.gen(function* () {
       const workspace = yield* fixture;

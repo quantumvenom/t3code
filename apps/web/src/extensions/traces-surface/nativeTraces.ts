@@ -1,5 +1,6 @@
 import type {
   OrchestrationV2AppThread,
+  OrchestrationV2PendingBackgroundTask,
   OrchestrationV2Run,
   OrchestrationV2Subagent,
   OrchestrationV2ThreadShell,
@@ -75,6 +76,7 @@ export function nativeTraces(input: {
   readonly runs: ReadonlyArray<NativeRun>;
   readonly subagents: ReadonlyArray<NativeAgent>;
   readonly connected: boolean;
+  readonly pendingBackgroundTasks?: ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
 }): NativeTraceRow[] {
   const rows: NativeTraceRow[] = [];
   const threads = new Map(input.family.map((thread) => [thread.id, thread]));
@@ -142,13 +144,43 @@ export function nativeTraces(input: {
       resultOmitted: false,
       target: null,
     });
+  const pending = input.pendingBackgroundTasks ?? [];
+  const pendingById = new Map(pending.map((task) => [task.taskId, task]));
+  const taskIds = new Set([...agents.keys(), ...pendingById.keys()]);
+  for (const task of pending) {
+    if (agents.has(task.taskId)) continue;
+    rows.push({
+      id: `task:${task.taskId}`,
+      parentId:
+        task.parentTaskId && task.parentTaskId !== task.taskId && taskIds.has(task.parentTaskId)
+          ? `task:${task.parentTaskId}`
+          : task.runId
+            ? `run:${task.runId}`
+            : `thread:${input.threadRef.threadId}`,
+      title: task.description ?? task.taskId,
+      kind: "subagent",
+      origin: "provider_native",
+      status: input.connected ? "running" : "unavailable",
+      requestedModel: null,
+      executedModel: null,
+      options: [],
+      startedAt: null,
+      completedAt: null,
+      prompt: task.command ?? null,
+      result: null,
+      promptOmitted: false,
+      resultOmitted: false,
+      target: null,
+    });
+  }
   for (const agent of agents.values()) {
     const remote = agent.remoteChild;
-    const parent = agent.parentTaskId ?? agent.parentNodeId;
+    const parent =
+      agent.parentTaskId ?? pendingById.get(agent.id)?.parentTaskId ?? agent.parentNodeId;
     rows.push({
       id: `task:${agent.id}`,
       parentId:
-        parent !== agent.id && agents.has(parent)
+        parent !== agent.id && taskIds.has(parent)
           ? `task:${parent}`
           : agent.runId === null
             ? `thread:${agent.threadId}`

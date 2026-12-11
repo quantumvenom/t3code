@@ -161,13 +161,25 @@ describe("native orchestration projection", () => {
     expect(nativeTraces({ ...input(), thread: null, connected: false })).toEqual([]);
     const nested = nativeTraces({
       ...input(),
-      subagents: [
-        agent(),
-        { ...agent(), id: NodeId.make("nested"), parentNodeId: agent().id },
-        { ...agent(), id: NodeId.make("nested-task"), parentTaskId: "nested" },
-      ],
+      subagents: [agent(), { ...agent(), id: NodeId.make("nested"), parentNodeId: agent().id }],
     });
     expect(nested.find((row) => row.id === "task:nested")?.parentId).toBe("task:task");
-    expect(nested.find((row) => row.id === "task:nested-task")?.parentId).toBe("task:nested");
+    const pending = nativeTraces({
+      ...input(),
+      subagents: [agent(), { ...agent(), id: NodeId.make("nested"), parentNodeId: agent().id }],
+      pendingBackgroundTasks: [
+        { kind: "subagent", taskId: "nested", parentTaskId: "task" },
+        {
+          kind: "command",
+          taskId: "background",
+          parentTaskId: "nested",
+          runId: RunId.make("run"),
+          command: "offline task",
+        },
+        { kind: "background_task", taskId: "nested-task", parentTaskId: "background" },
+      ],
+    });
+    expect(pending.find((row) => row.id === "task:background")?.parentId).toBe("task:nested");
+    expect(pending.find((row) => row.id === "task:nested-task")?.parentId).toBe("task:background");
   });
 });

@@ -51,6 +51,7 @@ import {
   startAttachmentUpload,
 } from "../../lib/attachmentUploadQueue";
 import { collectComposerPromptInlineTokens } from "../../composer-editor-mentions";
+import { queuedPresetMetadata } from "~/extensions/prompt-modifiers/presetContext";
 import { buildMessageContext, isResponseContextRecord } from "../../lib/composerContextRecords";
 import {
   collectInlineContextIds,
@@ -199,6 +200,7 @@ async function submitQueuedRunEdit(input: {
           messageId: editing.messageId,
           attachments: uploads,
           context: {
+            ...queuedPresetMetadata(editing.context),
             version: 1,
             records: [
               ...new Map(

@@ -19,7 +19,10 @@ type Panel = {
 };
 const filtered = new WeakMap<Panel, Panel>();
 export function filterTracesPanel<T extends Panel>(panel: T, environmentId?: string): T {
-  if (tracesAllowed(environmentId) || !panel.surfaces.some((surface) => surface.kind === "traces"))
+  if (
+    (tracesSurfaceEnabled && (!environmentId || environments.get(environmentId) !== false)) ||
+    !panel.surfaces.some((surface) => surface.kind === "traces")
+  )
     return panel;
   const cached = filtered.get(panel);
   if (cached) return cached as T;

@@ -325,6 +325,7 @@ export function buildKeybindingRows(
   // Multiline sending can use either shortcut; settings have no active composer prompt.
   const modifierModes =
     sendShortcut === "mod-enter-multiline" ? [false, true] : [sendShortcut === "mod-enter"];
+  keybindings = tracesKeybindings(keybindings);
   const previewLabels = keybindings.map(() => new Set<string>());
   for (const composerRequiresModifier of modifierModes) {
     const laterBindings = new Set<string>();
@@ -694,3 +695,4 @@ export function keybindingFromKeyboardEvent(
   return parts.join("+");
 }
 import { tracesSurfaceEnabled } from "../../extensions/forkExtensions";
+import { tracesKeybindings } from "../../extensions/traces-surface/keybindings";

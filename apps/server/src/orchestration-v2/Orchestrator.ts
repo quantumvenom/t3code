@@ -8036,7 +8036,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
   ) {
-    command = yield* acceptRunPreset(command).pipe(mapDispatchError(command));
     yield* ensureWithinTurnInputLimit(command, command.text);
     const keepRunIds = [
       command.manualContinuationOfRunId,
@@ -8067,6 +8066,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
         : undefined,
     );
+    command = yield* acceptRunPreset(
+      command,
+      (command.modelSelection ?? projection.thread.modelSelection).instanceId,
+    ).pipe(mapDispatchError(command));
     if (command.steerFollowUpOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.steerFollowUpOfRunId);
       if (
@@ -13972,6 +13975,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: updatedRun,
       });
     }
+    const acceptedQueuedPreset = yield* acceptRunPreset(
+      {
+        text: command.text,
+        context: command.context ?? queuedMessage.context,
+        createdBy: queuedMessage.createdBy,
+      },
+      modelSelection.instanceId,
+    ).pipe(mapDispatchError(command));
+    command = { ...command, context: acceptedQueuedPreset.context };
     const editedAttachments =
       command.attachments === undefined ? {} : { attachments: command.attachments };
     const { followsThreadSelection: _followsThreadSelection, ...pinnedMessage } = queuedMessage;

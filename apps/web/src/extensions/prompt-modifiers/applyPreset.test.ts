@@ -51,7 +51,7 @@ describe("run preset send contract", () => {
     expect(applyPreset(disabled.preset, input)).toBe(input);
     usePresetStore.getState().select(scope, PROCUREMENT_ORCHESTRATOR);
     vi.mocked(readForkExtensionGates).mockResolvedValue(AsyncResult.failure(Cause.die("offline")));
-    expect(await snapshotPresetForSend(environmentId, target, input.text)).toEqual({
+    expect(await snapshotPresetForSend(environmentId, target, input.text, false, "codex")).toEqual({
       error: "unavailable",
     });
     expect(await snapshotPresetForSend(environmentId, target, "/compact")).toEqual({
@@ -65,8 +65,8 @@ describe("run preset send contract", () => {
     vi.mocked(readForkExtensionGates).mockResolvedValue(
       AsyncResult.success({ tracesSurfaceEnabled: false, promptModifiersEnabled: true }),
     );
-    expect(await snapshotPresetForSend(environmentId, target, input.text)).toEqual({
-      preset: validatePresetCapabilities(PROCUREMENT_ORCHESTRATOR, presetProviders),
+    expect(await snapshotPresetForSend(environmentId, target, input.text, false, "codex")).toEqual({
+      preset: validatePresetCapabilities(PROCUREMENT_ORCHESTRATOR, presetProviders, "codex"),
     });
     expect(await snapshotPresetForSend(EnvironmentId.make("other"), target, input.text)).toEqual({
       preset: null,
@@ -166,7 +166,7 @@ describe("run preset send contract", () => {
       worker: { ...PROCUREMENT_ORCHESTRATOR.worker, skills: ["worker-skill"] },
       reviewer: { ...PROCUREMENT_ORCHESTRATOR.reviewer, skills: ["reviewer-skill"] },
     };
-    const validated = validatePresetCapabilities(preset, presetProviders)!;
+    const validated = validatePresetCapabilities(preset, presetProviders, "codex")!;
     expect(validated.worker).toMatchObject({
       instanceId: "codex",
       effortOptionId: "reasoning_effort",
@@ -180,7 +180,22 @@ describe("run preset send contract", () => {
       { ...preset.worker, instanceId: "uninstalled" },
       { ...preset.worker, skills: ["missing"] },
     ])
-      expect(validatePresetCapabilities({ ...preset, worker }, presetProviders)).toBeNull();
+      expect(
+        validatePresetCapabilities({ ...preset, worker }, presetProviders, "codex"),
+      ).toBeNull();
     expect(validatePresetCapabilities(preset, [])).toBeNull();
+    const foreign = {
+      ...presetProviders[0]!,
+      instanceId: ProviderInstanceId.make("foreign"),
+      models: [],
+      skills: [{ name: "foreign-only", enabled: true, path: "/synthetic/foreign-only" }],
+    };
+    expect(
+      validatePresetCapabilities(
+        { ...preset, skills: ["foreign-only"] },
+        [...presetProviders, foreign],
+        "codex",
+      ),
+    ).toBeNull();
   });
 });

@@ -98,6 +98,7 @@ export function presetRoleChoices(providers: ReadonlyArray<ServerProvider>) {
 export function validatePresetCapabilities(
   preset: RunPreset,
   providers: ReadonlyArray<ServerProvider>,
+  parentInstanceId?: string | undefined,
 ): RunPreset | null {
   const choices = presetRoleChoices(providers);
   const resolve = (role: PresetRole) => {
@@ -120,7 +121,14 @@ export function validatePresetCapabilities(
     reviewer = resolve(preset.reviewer);
   const installedSkills = new Set(
     providers
-      .filter((provider) => provider.enabled && provider.installed && provider.status === "ready")
+      .filter(
+        (provider) =>
+          provider.instanceId === parentInstanceId &&
+          provider.enabled &&
+          provider.installed &&
+          provider.status === "ready" &&
+          provider.availability !== "unavailable",
+      )
       .flatMap((provider) =>
         provider.skills
           .filter((skill) => skill.enabled && !skill.userInvocationOnly)
