@@ -590,13 +590,14 @@ it.effect(
           }),
         ),
       ).toMatchObject({ _tag: "PresetUnavailable" });
-      // Custom preset instructions mentioning $procurement-ops must not hijack Claude's explicit user skill
+      // Custom preset name or instructions mentioning $procurement-ops must not hijack Claude's explicit user skill
       const customCompiled = compileLivePreset(
         {
           ...command.context!,
           forkRunPreset: {
             ...PROCUREMENT_ORCHESTRATOR,
-            instructions: "Always consult $procurement-ops before drafting.",
+            name: "Weekly $procurement-ops review",
+            instructions: "Always consult $procurement-ops and €trace-pointers before drafting.",
           },
         },
         "Use $explicit-skill for this.",
