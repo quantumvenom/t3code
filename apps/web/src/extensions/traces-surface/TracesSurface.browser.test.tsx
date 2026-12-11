@@ -1,6 +1,7 @@
 import "~/index.css";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId, type TraceReviewSave } from "@t3tools/contracts";
+import { useComposerDraftStore, composerTargetKey } from "../../composerDraftStore";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -11,7 +12,14 @@ import TracesSurface from "./TracesSurface";
 import { openTraces } from "./index";
 import { recordTracesGate } from "../gateState";
 
-const state = vi.hoisted(() => ({ workingReads: 0, enabled: true, resolved: true }));
+const state = vi.hoisted(() => ({
+  workingReads: 0,
+  enabled: true,
+  resolved: true,
+  cardWrite: false,
+  conflict: false,
+  writes: [] as TraceReviewSave[],
+}));
 vi.mock("../serverGates", () => ({
   useForkExtensionGates: () => ({
     resolved: state.resolved,
@@ -40,28 +48,59 @@ vi.mock("./workingTraces", async () => {
     conflict: null,
     as_of: null,
     snippet: "Vendor said 3 weeks",
+    overlay: null,
+    reviewRevision: null,
   };
   const resolution = Atom.make(
     AsyncResult.success({
       status: "ready",
       active: "procurement",
       sources: [
-        { name: "procurement", sourceId: "source", status: "ready", primeRunId: "run_test" },
+        { name: "procurement", sourceId: "a".repeat(32), status: "ready", primeRunId: "run_test" },
       ],
       diagnostic: null,
     }),
   );
   const list = Atom.make(
-    AsyncResult.success({ items: [summary], nextCursor: null, diagnostic: null }),
+    AsyncResult.success({
+      items: [summary, { ...summary, id: "row-2", trace_id: "quote-2" }],
+      nextCursor: null,
+      diagnostic: null,
+    }),
   );
   const detail = Atom.make(
     AsyncResult.success({
       summary,
       observations: [{ quote: "Vendor said 3 weeks" }],
       decision: "Confirm lead time?",
-      metadata: { execution_status: "draft" },
+      metadata: { outcome: "POST-CUTOFF-SECRET" },
       provenance: { file: "train.jsonl" },
     }),
+  );
+  const secondDetail = Atom.make(
+    AsyncResult.success({
+      summary: { ...summary, id: "row-2", trace_id: "quote-2" },
+      observations: "Second prompt",
+      decision: {
+        action: "ask_vendor",
+        conflicting_fields: ["lead_time"],
+        verbatim_quotes: ["Three weeks"],
+        draft_body: "Please confirm",
+      },
+      metadata: { outcome: "SECOND-OUTCOME" },
+      provenance: null,
+    }),
+  );
+  const capabilities = [false, true].map((cardWrite) =>
+    Atom.make(
+      AsyncResult.success({
+        tracesEnabled: true,
+        workingRead: true,
+        primeConfigured: false,
+        cardWrite,
+        version: 1,
+      }),
+    ),
   );
   const prime = Atom.make(
     AsyncResult.success({
@@ -77,7 +116,28 @@ vi.mock("./workingTraces", async () => {
       return resolution;
     },
     tracesQuery: () => list,
-    traceDetailQuery: () => detail,
+    traceDetailQuery: ({ input }: { input: { traceId: string } }) =>
+      input.traceId === "row-2" ? secondDetail : detail,
+    capabilitiesQuery: () => capabilities[state.cardWrite ? 1 : 0],
+    saveLocalReview: async (_environmentId: unknown, input: TraceReviewSave) => {
+      state.writes.push(input);
+      return {
+        _tag: "Success",
+        value: {
+          kind: state.conflict ? "conflict" : "saved",
+          value: {
+            reviewRevision: String(state.writes.length).padStart(64, "0"),
+            overlay: {
+              status: state.conflict ? "revise" : input.status,
+              notes: state.conflict ? "Latest reviewer notes" : (input.notes ?? ""),
+              editedDecision: input.editedDecision ?? null,
+              revisionPrompt: input.revisionPrompt ?? "",
+              updatedAt: "2026-12-11T00:00:00Z",
+            },
+          },
+        },
+      };
+    },
     primeRunsQuery: () => prime,
     primeTracesQuery: () => prime,
   };
@@ -135,15 +195,18 @@ function panelProps(): RightPanelTabsProps {
 it("keeps native discovery independent of working pointers and opens a read-only trace inspector", async () => {
   state.workingReads = 0;
   state.enabled = true;
+  state.cardWrite = false;
+  state.writes = [];
   await using screen = await render(<TracesSurface threadRef={ref} />);
   await expect.element(screen.getByText("No orchestration records yet.")).toBeVisible();
   expect(state.workingReads).toBe(0);
   await screen.getByRole("tab", { name: "Working & Prime Traces" }).click();
   await screen.getByRole("button", { name: /quote-1/ }).click();
   await expect.element(screen.getByText("Confirm lead time?")).toBeVisible();
-  await expect
-    .element(screen.getByText("Card Editor (read-only in Phase 1)").first())
-    .toBeVisible();
+  await expect.element(screen.getByText("Read-only mode. Card writes are disabled.")).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Approve (a)" })).toBeDisabled();
+  await userEvent.keyboard("arx");
+  expect(state.writes).toEqual([]);
   expect(
     screen
       .getByRole("link", { name: "Open linked run in Prime Traces" })
@@ -154,6 +217,75 @@ it("keeps native discovery independent of working pointers and opens a read-only
   await expect
     .element(screen.getByText("Set PRIME_API_KEY on the owning environment."))
     .toBeVisible();
+});
+
+it("reviews cards blind, stages a draft, navigates with scoped shortcuts and reloads conflicts", async () => {
+  state.enabled = true;
+  state.cardWrite = true;
+  state.conflict = false;
+  state.writes = [];
+  await using screen = await render(<TracesSurface threadRef={ref} />);
+  await screen.getByRole("tab", { name: "Working & Prime Traces" }).click();
+  await screen.getByRole("button", { name: /quote-1/ }).click();
+  await expect.element(screen.getByText(/POST-CUTOFF-SECRET/)).not.toBeVisible();
+  await screen.getByText("Reveal post-cutoff outcome").click();
+  await expect.element(screen.getByText(/POST-CUTOFF-SECRET/)).toBeVisible();
+  const notes = screen.getByRole("textbox", { name: "Review notes" });
+  await notes.fill("Clarify quantity");
+  await userEvent.keyboard("arxjk");
+  expect(state.writes).toEqual([]);
+  await expect
+    .element(screen.getByRole("button", { name: /quote-1/ }))
+    .toHaveAttribute("aria-pressed", "true");
+  await notes.fill("Clarify quantity");
+  await screen.getByRole("textbox", { name: "Decision override (JSON)" }).fill("{bad");
+  await expect.element(screen.getByRole("button", { name: "Approve (a)" })).toBeDisabled();
+  await screen
+    .getByRole("textbox", { name: "Decision override (JSON)" })
+    .fill('{"action":"ask_vendor"}');
+  await screen.getByRole("button", { name: "Stage revision prompt" }).click();
+  expect(
+    useComposerDraftStore.getState().draftsByThreadKey[composerTargetKey(ref)]?.prompt,
+  ).toContain("Revise card quote-1");
+  expect(state.writes).toHaveLength(0);
+  screen.getByRole("region", { name: "Local card editor" }).element().focus();
+  await userEvent.keyboard("a");
+  await expect.element(screen.getByText("1 / 2 reviewed on this page")).toBeVisible();
+  await expect
+    .element(screen.getByRole("button", { name: /quote-1/ }).getByText("Approved"))
+    .toBeVisible();
+  expect(state.writes[0]).toMatchObject({
+    status: "approved",
+    notes: "Clarify quantity",
+    editedDecision: { action: "ask_vendor" },
+    expectedRevision: null,
+  });
+  await userEvent.keyboard("j");
+  await expect.element(screen.getByText("Second prompt")).toBeVisible();
+  await expect.element(screen.getByText(/SECOND-OUTCOME/)).not.toBeVisible();
+  state.conflict = true;
+  await userEvent.keyboard("r");
+  await expect
+    .element(screen.getByText("This card changed. Reload the latest saved overlay before saving."))
+    .toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Approve (a)" })).toBeDisabled();
+  await screen.getByRole("button", { name: "Reload saved overlay" }).click();
+  await expect.element(notes).toHaveValue("Latest reviewer notes");
+  state.conflict = false;
+  screen.getByRole("region", { name: "Local card editor" }).element().focus();
+  await userEvent.keyboard("x");
+  await expect
+    .element(screen.getByRole("button", { name: /quote-2/ }).getByText("Rejected"))
+    .toBeVisible();
+  expect(state.writes.at(-1)?.expectedRevision).toBe(String(2).padStart(64, "0"));
+  await userEvent.keyboard("k");
+  await expect
+    .element(screen.getByRole("textbox", { name: "Review notes" }))
+    .toHaveValue("Clarify quantity");
+  await screen.getByRole("combobox", { name: "Review status" }).selectOptions("rejected");
+  await expect.element(screen.getByRole("button", { name: /quote-1/ })).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("button", { name: /quote-2/ })).toBeVisible();
+  state.cardWrite = false;
 });
 
 it("opens the same singleton from the empty launcher and populated plus menu", async () => {

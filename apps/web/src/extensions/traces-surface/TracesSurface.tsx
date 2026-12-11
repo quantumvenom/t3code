@@ -1,9 +1,15 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { ScopedThreadRef, TraceDetail, TracePage, TraceSource } from "@t3tools/contracts";
+import type {
+  ScopedThreadRef,
+  TracePage,
+  TraceSource,
+  TraceReviewState,
+  TraceReviewStatus,
+} from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
-import { useState, useEffect } from "react";
+import { useState, useEffect, lazy, Suspense } from "react";
 import { useForkExtensionGates } from "../serverGates";
 import { Button } from "../../components/ui/button";
 import { Badge } from "../../components/ui/badge";
@@ -19,12 +25,16 @@ import { useRightPanelStore } from "../../rightPanelStore";
 import { tracesSurfaceEnabled } from "../forkExtensions";
 import { nativeTraces, type NativeTraceRow } from "./nativeTraces";
 import {
+  capabilitiesQuery,
   resolutionQuery,
   tracesQuery,
   traceDetailQuery,
   primeRunsQuery,
   primeTracesQuery,
 } from "./workingTraces";
+import ReviewStatusBadge from "./ReviewStatusBadge";
+
+const LocalCardEditor = lazy(() => import("./LocalCardEditor"));
 
 const primeViewerUrl = (runId: string) =>
   `https://app.primeintellect.ai/dashboard/training/viewer/${encodeURIComponent(runId)}/traces`;
@@ -178,49 +188,24 @@ function Orchestration({ threadRef }: { threadRef: ScopedThreadRef }) {
   );
 }
 
-function TraceInspector({ detail }: { detail: TraceDetail }) {
-  const gt = useGT();
-  return (
-    <section className="space-y-3 border-t border-border p-4" aria-label={gt`Trace inspector`}>
-      <h3 className="break-all text-sm font-medium">{detail.summary.trace_id}</h3>
-      <p className="text-xs text-muted-foreground">
-        <T>Card Editor (read-only in Phase 1)</T>
-      </p>
-      <div className="space-y-3">
-        <JsonSection
-          title={<T>Pre-reply observations and verbatim quotes</T>}
-          value={detail.observations}
-        />
-        <JsonSection title={<T>Decision / draft question</T>} value={detail.decision} />
-        <JsonSection
-          title={<T>Metadata · authority and execution status</T>}
-          value={detail.metadata}
-        />
-        <JsonSection title={<T>Provenance</T>} value={detail.provenance} />
-      </div>
-    </section>
-  );
-}
-
-function JsonSection({ title, value }: { title: React.ReactNode; value: unknown }) {
-  return (
-    <details open className="text-xs">
-      <summary className="cursor-pointer font-medium text-muted-foreground">{title}</summary>
-      <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/40 p-2 font-mono">
-        {typeof value === "string" ? value : JSON.stringify(value, null, 2)}
-      </pre>
-    </details>
-  );
-}
-
 function Detail({
   threadRef,
   source,
   traceId,
+  cardWrite,
+  onSaved,
+  onPrevious,
+  onNext,
+  saved,
 }: {
   threadRef: ScopedThreadRef;
   source: TraceSource;
   traceId: string;
+  cardWrite: boolean;
+  onSaved: (value: TraceReviewState) => void;
+  onPrevious?: (() => void) | undefined;
+  onNext?: (() => void) | undefined;
+  saved?: TraceReviewState | undefined;
 }) {
   const result = useAtomValue(
     traceDetailQuery({
@@ -229,7 +214,19 @@ function Detail({
     }),
   );
   return AsyncResult.isSuccess(result) ? (
-    <TraceInspector detail={result.value} />
+    <Suspense fallback={<ReadState failed={false} />}>
+      <LocalCardEditor
+        threadRef={threadRef}
+        sourceId={source.sourceId}
+        cardWrite={cardWrite}
+        detail={
+          saved ? { ...result.value, summary: { ...result.value.summary, ...saved } } : result.value
+        }
+        onSaved={onSaved}
+        onPrevious={onPrevious}
+        onNext={onNext}
+      />
+    </Suspense>
   ) : (
     <ReadState failed={AsyncResult.isFailure(result)} />
   );
@@ -266,6 +263,7 @@ function TraceList({
         >
           <div className="flex flex-wrap items-center gap-1">
             <span className="mr-1 break-all font-mono text-xs">{trace.trace_id}</span>
+            {onSelect && <ReviewStatusBadge status={trace.overlay?.status ?? "pending"} />}
             {[trace.split, trace.competency, trace.action, trace.conflict]
               .filter((value) => value !== null)
               .map((value) => (
@@ -291,6 +289,13 @@ function WorkingDataset({
 }) {
   const [cursors, setCursors] = useState<string[]>([]);
   const [selected, setSelected] = useState<string>();
+  const gt = useGT();
+  const [filter, setFilter] = useState<TraceReviewStatus | "all">("all");
+  const [reviews, setReviews] = useState<Record<string, TraceReviewState>>({});
+  const capabilities = useAtomValue(
+    capabilitiesQuery({ environmentId: threadRef.environmentId, input: {} }),
+  );
+  const cardWrite = AsyncResult.isSuccess(capabilities) && capabilities.value.cardWrite;
   const cursor = cursors.at(-1);
   const result = useAtomValue(
     tracesQuery({
@@ -311,7 +316,17 @@ function WorkingDataset({
       </p>
     );
   if (!AsyncResult.isSuccess(result)) return <ReadState failed={AsyncResult.isFailure(result)} />;
-  const page = result.value;
+  const page = {
+    ...result.value,
+    items: result.value.items.map((item) => ({ ...item, ...reviews[item.id] })),
+  };
+  const reviewedCount = page.items.filter(
+    (item) => item.overlay && item.overlay.status !== "pending",
+  ).length;
+  const visible = page.items.filter(
+    (item) => filter === "all" || (item.overlay?.status ?? "pending") === filter,
+  );
+  const index = visible.findIndex((item) => item.id === selected);
   return (
     <>
       {source.primeRunId && (
@@ -326,7 +341,33 @@ function WorkingDataset({
           </a>
         </div>
       )}
-      <TraceList page={page} onSelect={setSelected} selected={selected} />
+      <div className="flex flex-wrap items-center gap-2 px-4 pt-3">
+        <label className="text-xs">
+          <span className="sr-only">
+            <T>Review status</T>
+          </span>
+          <select
+            value={filter}
+            onChange={(event) => {
+              setFilter(event.target.value as typeof filter);
+              setSelected(undefined);
+            }}
+            className="rounded border border-border bg-background p-1"
+            aria-label={gt`Review status`}
+          >
+            <option value="all">{gt`All`}</option>
+            <option value="pending">{gt`Pending`}</option>
+            <option value="approved">{gt`Approved`}</option>
+            <option value="revise">{gt`Revise`}</option>
+            <option value="rejected">{gt`Rejected`}</option>
+          </select>
+        </label>
+        <p
+          role="status"
+          className="text-xs text-muted-foreground"
+        >{gt`${{ reviewed: reviewedCount }} / ${{ total: page.items.length }} reviewed on this page`}</p>
+      </div>
+      <TraceList page={{ ...page, items: visible }} onSelect={setSelected} selected={selected} />
       <div className="flex gap-2 px-4 pb-3">
         <Button
           size="xs"
@@ -352,7 +393,21 @@ function WorkingDataset({
         </Button>
       </div>
       {selected && (
-        <Detail key={selected} threadRef={threadRef} source={source} traceId={selected} />
+        <Detail
+          key={selected}
+          threadRef={threadRef}
+          source={source}
+          traceId={selected}
+          cardWrite={cardWrite}
+          saved={reviews[selected]}
+          onSaved={(value) => setReviews((current) => ({ ...current, [selected]: value }))}
+          onPrevious={index > 0 ? () => setSelected(visible[index - 1]!.id) : undefined}
+          onNext={
+            index >= 0 && index + 1 < visible.length
+              ? () => setSelected(visible[index + 1]!.id)
+              : undefined
+          }
+        />
       )}
     </>
   );
@@ -387,9 +442,6 @@ function Working({ threadRef }: { threadRef: ScopedThreadRef }) {
             ))}
           </SelectPopup>
         </Select>
-        <p className="text-3xs text-muted-foreground">
-          <T>Card Editor (read-only in Phase 1)</T>
-        </p>
         {resolution.diagnostic && (
           <p className="text-xs text-muted-foreground" role="status">
             {resolution.diagnostic}

@@ -22,7 +22,7 @@ export const TracesCapabilities = Schema.Struct({
   tracesEnabled: Schema.Boolean,
   workingRead: Schema.Boolean,
   primeConfigured: Schema.Boolean,
-  cardWrite: Schema.Literal(false),
+  cardWrite: Schema.Boolean,
   version: Schema.Literal(1),
 });
 export type TracesCapabilities = typeof TracesCapabilities.Type;
@@ -43,7 +43,84 @@ export const TraceResolution = Schema.Struct({
 });
 export type TraceResolution = typeof TraceResolution.Type;
 
+export const TraceReviewStatus = Schema.Literals(["pending", "approved", "revise", "rejected"]);
+export type TraceReviewStatus = typeof TraceReviewStatus.Type;
+const reviewText = Schema.String.check(
+  Schema.isMaxLength(8000),
+  Schema.isPattern(/^[^\x00-\x1f\x7f]*$/),
+);
+function safeReviewJson(value: Schema.Json, depth = 0): boolean {
+  if (depth > 16) return false;
+  if (typeof value === "string") return !/[\x00-\x1f\x7f]/.test(value);
+  if (Array.isArray(value)) return value.every((item) => safeReviewJson(item, depth + 1));
+  if (value && typeof value === "object")
+    return Object.entries(value).every(
+      ([key, item]) =>
+        !["__proto__", "prototype", "constructor"].includes(key) &&
+        !/[\x00-\x1f\x7f]/.test(key) &&
+        safeReviewJson(item, depth + 1),
+    );
+  return true;
+}
+const reviewDecision = Schema.Json.check(
+  Schema.makeFilter((value) => JSON.stringify(value).length <= 16000 && safeReviewJson(value)),
+);
+export const TraceReviewOverlay = Schema.Struct({
+  status: TraceReviewStatus,
+  notes: reviewText,
+  editedDecision: Schema.NullOr(reviewDecision),
+  revisionPrompt: reviewText,
+  updatedAt: Schema.String.check(Schema.isMaxLength(32)),
+});
+export type TraceReviewOverlay = typeof TraceReviewOverlay.Type;
+export const TraceReviewState = Schema.Struct({
+  overlay: Schema.NullOr(TraceReviewOverlay),
+  reviewRevision: Schema.NullOr(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))),
+});
+export type TraceReviewState = typeof TraceReviewState.Type;
+const traceReviewSaveFields = Schema.Struct({
+  threadId: ThreadId,
+  sourceId: Schema.String.check(Schema.isPattern(/^[a-f0-9]{32}$/)),
+  cardId: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,2048}$/)),
+  expectedRevision: TraceReviewState.fields.reviewRevision,
+  status: TraceReviewStatus,
+  notes: Schema.optionalKey(reviewText),
+  editedDecision: Schema.optionalKey(reviewDecision),
+  revisionPrompt: Schema.optionalKey(reviewText),
+});
+export const TraceReviewSave = Schema.Record(Schema.String, Schema.Json)
+  .check(
+    Schema.makeFilter(
+      (value) =>
+        new TextEncoder().encode(JSON.stringify(value)).byteLength <= 40000 &&
+        safeReviewJson(value) &&
+        Object.keys(value).every((key) =>
+          [
+            "threadId",
+            "sourceId",
+            "cardId",
+            "expectedRevision",
+            "status",
+            "notes",
+            "editedDecision",
+            "revisionPrompt",
+          ].includes(key),
+        ),
+    ),
+  )
+  .pipe(Schema.decodeTo(traceReviewSaveFields));
+export type TraceReviewSave = typeof TraceReviewSave.Type;
+
+export class TraceReviewConflict extends Schema.TaggedError<TraceReviewConflict>()(
+  "TraceReviewConflict",
+  {
+    currentRevision: TraceReviewState.fields.reviewRevision,
+    currentOverlay: TraceReviewState.fields.overlay,
+  },
+) {}
+
 export const TraceSummary = Schema.Struct({
+  ...TraceReviewState.fields,
   id: Schema.String,
   trace_id: Schema.String,
   split: Schema.NullOr(Schema.String),
@@ -62,6 +139,7 @@ export const TracePage = Schema.Struct({
 export type TracePage = typeof TracePage.Type;
 
 export const TraceDetail = Schema.Struct({
+  ...TraceReviewState.fields,
   summary: TraceSummary,
   observations: Schema.Json,
   decision: Schema.Json,
@@ -116,6 +194,14 @@ const thread = Schema.Struct({
 });
 const sourceParams = Schema.Struct({ sourceId: Schema.String.check(Schema.isMaxLength(128)) });
 export const tracesHttpApi = HttpApiGroup.make("forkTraces")
+  .add(
+    HttpApiEndpoint.post("saveReview", "/api/extensions/traces/local/review", {
+      headers,
+      payload: TraceReviewSave,
+      success: TraceReviewState,
+      error: [...errors, TraceReviewConflict.pipe(HttpApiSchema.status(409))],
+    }),
+  )
   .add(
     HttpApiEndpoint.get("gates", "/api/extensions/traces/gates", {
       headers,

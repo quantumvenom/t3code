@@ -4,7 +4,10 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 import { forkSeamManifest } from "@t3tools/shared/extensions/forkSeamManifest";
-import { resolveForkExtensions } from "@t3tools/shared/extensions/forkExtensions";
+import {
+  resolveForkExtensions,
+  resolveTracesCardWrite,
+} from "@t3tools/shared/extensions/forkExtensions";
 import { forkSeamHooks, type ForkSeamHook } from "@t3tools/shared/extensions/forkSeamHooks";
 import { transformSync } from "oxc-transform-react";
 
@@ -66,6 +69,29 @@ function restoreHooks(path: string, source: string) {
 }
 
 describe("fork extension boundaries", () => {
+  it("adds no Phase 2 upstream seams and keeps overlay writes independently opt-in", () => {
+    const paths = [
+      ...git("diff", "--name-only", "cc515778c7daa24429835e691ff98a2218017498").trim().split("\n"),
+      ...git("ls-files", "--others", "--exclude-standard").trim().split("\n"),
+    ].filter(Boolean);
+    for (const path of paths)
+      expect(
+        [
+          "packages/shared/src/extensions/",
+          "packages/contracts/src/extensions/traces-surface/",
+          "apps/server/src/extensions/traces-surface/",
+          "apps/web/src/extensions/traces-surface/",
+        ].some((prefix) => path.startsWith(prefix)) ||
+          path === "apps/web/src/extensions/forkSeamInvariants.test.ts" ||
+          forkSeamManifest.generatedCatalogs.includes(path),
+      ).toBe(true);
+    expect(resolveTracesCardWrite({})).toBe(false);
+    expect(resolveTracesCardWrite({ T3_FORK_TRACES_CARD_WRITE: "on" })).toBe(true);
+    for (const flag of ["T3_FORK_EXTENSIONS", "T3_FORK_TRACES_ENABLED"])
+      expect(resolveTracesCardWrite({ T3_FORK_TRACES_CARD_WRITE: "on", [flag]: "off" })).toBe(
+        false,
+      );
+  });
   // oxlint-disable-next-line t3code/no-test-timeout-or-unreasoned-skip -- inverse restoration checks three Git snapshots under targeted-suite CPU contention.
   it("restores the baseline exactly after removing declared seam syntax", () => {
     expect(forkSeamManifest.baselineSha).toBe("6d1e86e5a00c0da59c7185404c4797d38b47e523");

@@ -26,6 +26,8 @@ export function traceDetail(value: Schema.Json, id: string, provenance: Schema.J
     row.instruction ??
     null;
   const summary: TraceSummary = {
+    overlay: null,
+    reviewRevision: null,
     id,
     trace_id: label(row.trace_id ?? row.id) ?? id,
     split: label(row.split ?? meta.split),
@@ -43,6 +45,8 @@ export function traceDetail(value: Schema.Json, id: string, provenance: Schema.J
     snippet: (typeof source === "string" ? source : JSON.stringify(source)).slice(0, 240),
   };
   return {
+    overlay: null,
+    reviewRevision: null,
     summary,
     observations: source,
     decision:

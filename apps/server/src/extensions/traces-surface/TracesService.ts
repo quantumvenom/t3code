@@ -5,6 +5,9 @@ import * as NodePath from "node:path";
 import { parseTree, type Node as JsonNode } from "jsonc-parser";
 import {
   TracePointerRegistry,
+  TraceReviewConflict,
+  TraceReviewSave,
+  type TraceReviewState,
   TracesUnavailable,
   type TraceResolution,
   type TracePage,
@@ -16,7 +19,9 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { forkExtensions } from "../forkExtensions.ts";
+import { tracesCardWriteEnabled } from "./cardWriteGate.ts";
 import { traceDetail } from "./traceRows.ts";
+import { readReview, saveReview } from "./reviewOverlays.ts";
 
 export const TRACE_READ_LIMITS = {
   registryBytes: 64 * 1024,
@@ -27,6 +32,8 @@ export const TRACE_READ_LIMITS = {
   depth: 4,
 } as const;
 const decodeRegistry = Schema.decodeUnknownSync(TracePointerRegistry);
+const decodeReviewSave = Schema.decodeSync(TraceReviewSave);
+const isReviewConflict = Schema.is(TraceReviewConflict);
 const isJson = Schema.is(Schema.Json);
 const isTracesUnavailable = Schema.is(TracesUnavailable);
 const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json));
@@ -370,7 +377,7 @@ async function list(
           (start > 0 || remaining + bytes.length < TRACE_READ_LIMITS.requestBytes) &&
           bytes.length - start <= TRACE_READ_LIMITS.lineBytes;
         return {
-          items,
+          items: await reviewed(items, workspace, sourceId),
           nextCursor: token([
             fingerprint,
             fileIndex,
@@ -418,7 +425,7 @@ async function list(
               ? [fingerprint, fileIndex + 1, 0]
               : null;
         return {
-          items,
+          items: await reviewed(items, workspace, sourceId),
           nextCursor: next === null ? null : token(next),
           diagnostic: skipped ? "Malformed or oversized records were skipped." : null,
         };
@@ -426,7 +433,7 @@ async function list(
     }
     if (remaining <= 0)
       return {
-        items,
+        items: await reviewed(items, workspace, sourceId),
         nextCursor:
           offset + bytes.length < size
             ? token([fingerprint, fileIndex, offset + bytes.length])
@@ -437,7 +444,7 @@ async function list(
       };
   }
   return {
-    items,
+    items: await reviewed(items, workspace, sourceId),
     nextCursor: null,
     diagnostic: skipped ? "Malformed or oversized records were skipped." : null,
   };
@@ -468,7 +475,20 @@ async function detail(
   const { bytes } = await readAt(root, file, offset, length, signal);
   if (digest(bytes) !== hash) return fail("unavailable");
   const value = decodeJson(bytes.toString("utf8"));
-  return traceDetail(value, traceId, { dataset: sourceId, file, byteOffset: offset, digest: hash });
+  const card = traceDetail(value, traceId, {
+    dataset: sourceId,
+    file,
+    byteOffset: offset,
+    digest: hash,
+  });
+  const review = await readReview(workspace, sourceId, traceId);
+  return { ...card, ...review, summary: { ...card.summary, ...review } };
+}
+
+async function reviewed(items: TracePage["items"], workspace: string, sourceId: string) {
+  return Promise.all(
+    items.map(async (item) => ({ ...item, ...(await readReview(workspace, sourceId, item.id)) })),
+  );
 }
 
 export class TracesService extends Context.Service<
@@ -485,6 +505,10 @@ export class TracesService extends Context.Service<
       sourceId: string,
       traceId: string,
     ) => Effect.Effect<TraceDetail, TracesUnavailable>;
+    readonly saveReview: (
+      workspace: string,
+      payload: TraceReviewSave,
+    ) => Effect.Effect<TraceReviewState, TracesUnavailable | TraceReviewConflict>;
   }
 >()("t3/extensions/traces-surface/TracesService") {}
 
@@ -513,6 +537,20 @@ export const layer = Layer.effect(
       ),
       detail: Effect.fn("TracesService.detail")((workspace, sourceId, traceId) =>
         read((signal) => detail(workspace, sourceId, traceId, signal, anchors)),
+      ),
+      saveReview: Effect.fn("TracesService.saveReview")((workspace, payload) =>
+        Effect.tryPromise({
+          try: async (signal) => {
+            if (!tracesCardWriteEnabled()) return fail("disabled");
+            const input = decodeReviewSave(payload, { onExcessProperty: "error" });
+            await detail(workspace, input.sourceId, input.cardId, signal, anchors);
+            return saveReview(workspace, input, signal);
+          },
+          catch: (cause) =>
+            isReviewConflict(cause) || isTracesUnavailable(cause)
+              ? cause
+              : new TracesUnavailable({ reason: "invalid_request" }),
+        }),
       ),
     });
   }),

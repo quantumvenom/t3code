@@ -4,6 +4,8 @@ import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
+import * as NodeCrypto from "node:crypto";
+import { ThreadId, type TraceReviewSave } from "@t3tools/contracts";
 import { describe, expect, vi } from "vite-plus/test";
 import { it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -35,6 +37,302 @@ const service = <A, E>(
 ) => Effect.flatMap(TracesService.TracesService, run).pipe(Effect.provide(TracesService.layer));
 const write = (file: string, text: string) => Effect.promise(() => NodeFSP.writeFile(file, text));
 const read = (file: string) => Effect.promise(() => NodeFSP.readFile(file, "utf8"));
+const reviewFixture = Effect.gen(function* () {
+  const workspace = yield* fixture;
+  const file = NodePath.join(workspace, "curated/cards.jsonl");
+  const bytes = '{"trace_id":"review-card","prompt":"Before cutoff","decision":{"action":"ask"}}\n';
+  yield* write(file, bytes);
+  const sourceId = (yield* service((traces) => traces.resolve(workspace))).sources[0]!.sourceId;
+  const cardId = (yield* service((traces) => traces.list(workspace, sourceId))).items[0]!.id;
+  const payload: TraceReviewSave = {
+    threadId: ThreadId.make("review-thread"),
+    sourceId,
+    cardId,
+    expectedRevision: null,
+    status: "approved",
+    notes: "Confirm evidence",
+    editedDecision: { action: "ask_vendor" },
+  };
+  return { workspace, file, bytes, payload };
+});
+
+describe("workspace review overlays", () => {
+  it.effect(
+    "keeps the independent write gate off by default and lets both kill switches dominate before I/O",
+    () =>
+      Effect.gen(function* () {
+        const { workspace, payload } = yield* reviewFixture;
+        yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+        vi.stubEnv("T3_FORK_TRACES_CARD_WRITE", "off");
+        expect(
+          yield* Effect.flip(service((traces) => traces.saveReview(workspace, payload))),
+        ).toMatchObject({ reason: "disabled" });
+        vi.stubEnv("T3_FORK_TRACES_CARD_WRITE", "on");
+        for (const flag of ["T3_FORK_EXTENSIONS", "T3_FORK_TRACES_ENABLED"]) {
+          vi.stubEnv(flag, "off");
+          expect(
+            yield* Effect.flip(
+              service((traces) => traces.saveReview("missing-workspace", payload)),
+            ),
+          ).toMatchObject({ reason: "disabled" });
+          vi.stubEnv(flag, "on");
+        }
+        expect(
+          yield* Effect.promise(() => NodeFSP.readdir(NodePath.join(workspace, ".t3"))),
+        ).toEqual(["trace-pointers.json"]);
+      }),
+  );
+  it.effect(
+    "atomically saves, reloads and lists overlays while preserving exact source and pointer bytes",
+    () =>
+      Effect.gen(function* () {
+        const { workspace, file, bytes, payload } = yield* reviewFixture;
+        const pointer = NodePath.join(workspace, ".t3/trace-pointers.json");
+        const pointerBytes = yield* read(pointer);
+        vi.stubEnv("T3_FORK_TRACES_CARD_WRITE", "on");
+        yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+        const saved = yield* service((traces) => traces.saveReview(workspace, payload));
+        expect(saved.reviewRevision).toMatch(/^[a-f0-9]{64}$/);
+        const directory = NodePath.join(workspace, ".t3/trace-review", payload.sourceId);
+        const files = yield* Effect.promise(() => NodeFSP.readdir(directory));
+        expect(files).toHaveLength(1);
+        expect(files[0]).toMatch(/^[a-f0-9]{64}\.json$/);
+        const overlayBytes = yield* read(NodePath.join(directory, files[0]!));
+        expect(NodeCrypto.createHash("sha256").update(overlayBytes).digest("hex")).toBe(
+          saved.reviewRevision,
+        );
+        expect(
+          (yield* service((traces) => traces.detail(workspace, payload.sourceId, payload.cardId)))
+            .summary,
+        ).toMatchObject(saved);
+        expect(
+          (yield* service((traces) => traces.list(workspace, payload.sourceId))).items[0],
+        ).toMatchObject(saved);
+        expect(yield* read(file)).toBe(bytes);
+        expect(yield* read(pointer)).toBe(pointerBytes);
+        expect(
+          yield* Effect.flip(service((traces) => traces.saveReview(workspace, payload))),
+        ).toMatchObject({
+          _tag: "TraceReviewConflict",
+          currentRevision: saved.reviewRevision,
+          currentOverlay: saved.overlay,
+        });
+        expect(yield* read(NodePath.join(directory, files[0]!))).toBe(overlayBytes);
+        const results = yield* Effect.forEach(
+          ["revise", "rejected"],
+          (status) =>
+            service((traces) =>
+              traces.saveReview(workspace, {
+                ...payload,
+                expectedRevision: saved.reviewRevision,
+                status: status as "revise" | "rejected",
+              }),
+            ).pipe(Effect.result),
+          { concurrency: "unbounded" },
+        );
+        expect(results.map((result) => result._tag).sort()).toEqual(["Failure", "Success"]);
+      }),
+  );
+  it.effect("refuses traversal and prototype pollution before creating overlay storage", () =>
+    Effect.gen(function* () {
+      const { workspace, payload } = yield* reviewFixture;
+      vi.stubEnv("T3_FORK_TRACES_CARD_WRITE", "on");
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+      for (const forged of [
+        { sourceId: "../outside" },
+        { cardId: "../outside" },
+        { notes: "bad\u0000text" },
+        { notes: "x".repeat(8001) },
+        { editedDecision: JSON.parse('{"__proto__":{"polluted":true}}') },
+        { editedDecision: { constructor: {} } },
+      ]) {
+        expect(
+          yield* Effect.flip(
+            service((traces) => traces.saveReview(workspace, { ...payload, ...forged })),
+          ),
+        ).toMatchObject({ reason: "invalid_request" });
+      }
+      expect(yield* Effect.promise(() => NodeFSP.readdir(NodePath.join(workspace, ".t3")))).toEqual(
+        ["trace-pointers.json"],
+      );
+    }),
+  );
+  it.effect(
+    "detects an independent writer between staging and rename without changing its bytes",
+    () =>
+      Effect.gen(function* () {
+        const { workspace, payload } = yield* reviewFixture;
+        vi.stubEnv("T3_FORK_TRACES_CARD_WRITE", "on");
+        yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+        const saved = yield* service((traces) => traces.saveReview(workspace, payload));
+        const directory = NodePath.join(workspace, ".t3/trace-review", payload.sourceId);
+        const target = NodePath.join(
+          directory,
+          `${NodeCrypto.createHash("sha256").update(payload.cardId).digest("hex")}.json`,
+        );
+        const competingBytes = JSON.stringify({
+          ...saved.overlay,
+          status: "rejected",
+          notes: "Independent writer",
+        });
+        const open = NodeFS.promises.open;
+        using _restore = { [Symbol.dispose]: NodeModule.syncBuiltinESMExports };
+        using _competing = vi
+          .spyOn(NodeFS.promises, "open")
+          .mockImplementation(async (path, flags, mode) => {
+            if (String(path).endsWith(".tmp")) await NodeFSP.writeFile(target, competingBytes);
+            return open(path, flags, mode);
+          });
+        NodeModule.syncBuiltinESMExports();
+        expect(
+          yield* Effect.flip(
+            service((traces) =>
+              traces.saveReview(workspace, {
+                ...payload,
+                expectedRevision: saved.reviewRevision,
+                status: "revise",
+              }),
+            ),
+          ),
+        ).toMatchObject({
+          _tag: "TraceReviewConflict",
+          currentOverlay: { status: "rejected", notes: "Independent writer" },
+          currentRevision: NodeCrypto.createHash("sha256").update(competingBytes).digest("hex"),
+        });
+        expect(yield* read(target)).toBe(competingBytes);
+        expect(yield* Effect.promise(() => NodeFSP.readdir(directory))).toEqual([
+          NodePath.basename(target),
+        ]);
+      }),
+  );
+  it.effect(
+    "rejects junctions at every overlay component and a linked target without touching the destination",
+    () =>
+      Effect.gen(function* () {
+        vi.stubEnv("T3_FORK_TRACES_CARD_WRITE", "on");
+        yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+        for (const component of [".t3", ".t3/trace-review", "source", "target"]) {
+          const { workspace, payload } = yield* reviewFixture;
+          const outside = yield* fixture;
+          const directory = NodePath.join(workspace, ".t3/trace-review", payload.sourceId);
+          if (component === ".t3") {
+            yield* Effect.promise(() =>
+              NodeFSP.rename(
+                NodePath.join(workspace, ".t3"),
+                NodePath.join(workspace, "original-control"),
+              ),
+            );
+            yield* Effect.promise(() =>
+              NodeFSP.symlink(outside, NodePath.join(workspace, ".t3"), "junction"),
+            );
+          } else if (component === ".t3/trace-review")
+            yield* Effect.promise(() =>
+              NodeFSP.symlink(outside, NodePath.join(workspace, component), "junction"),
+            );
+          else if (component === "source") {
+            yield* Effect.promise(() => NodeFSP.mkdir(NodePath.dirname(directory)));
+            yield* Effect.promise(() => NodeFSP.symlink(outside, directory, "junction"));
+          } else {
+            yield* Effect.promise(() => NodeFSP.mkdir(directory, { recursive: true }));
+            const target = NodePath.join(
+              directory,
+              `${NodeCrypto.createHash("sha256").update(payload.cardId).digest("hex")}.json`,
+            );
+            yield* write(NodePath.join(outside, "protected.json"), "protected");
+            yield* Effect.promise(() =>
+              NodeFSP.symlink(NodePath.join(outside, "protected.json"), target),
+            );
+          }
+          const before = yield* Effect.promise(() => NodeFSP.readdir(outside, { recursive: true }));
+          yield* Effect.flip(service((traces) => traces.saveReview(workspace, payload)));
+          expect(
+            yield* Effect.promise(() => NodeFSP.readdir(outside, { recursive: true })),
+          ).toEqual(before);
+          if (component === "target")
+            expect(yield* read(NodePath.join(outside, "protected.json"))).toBe("protected");
+        }
+      }),
+  );
+  it.effect(
+    "reads an allowlisted external dataset but writes reviews only in its owning workspace",
+    () =>
+      Effect.gen(function* () {
+        const workspace = yield* fixture;
+        const other = yield* fixture;
+        const external = yield* fixture;
+        const pointer = NodePath.join(workspace, ".t3/trace-pointers.json");
+        yield* write(NodePath.join(external, "curated/train.jsonl"), '{"trace_id":"external"}\n');
+        yield* write(
+          pointer,
+          JSON.stringify({
+            version: 1,
+            active: "external",
+            datasets: { external: { root: NodePath.join(external, "curated") } },
+          }),
+        );
+        const pointerBytes = yield* read(pointer);
+        const before = yield* Effect.promise(() => NodeFSP.readdir(external, { recursive: true }));
+        vi.stubEnv("T3_FORK_TRACES_ALLOWED_ROOTS", JSON.stringify([external]));
+        vi.stubEnv("T3_FORK_TRACES_CARD_WRITE", "on");
+        yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+        const sourceId = (yield* service((traces) => traces.resolve(workspace))).sources[0]!
+          .sourceId;
+        const cardId = (yield* service((traces) => traces.list(workspace, sourceId))).items[0]!.id;
+        const payload: TraceReviewSave = {
+          threadId: ThreadId.make("external"),
+          sourceId,
+          cardId,
+          expectedRevision: null,
+          status: "revise",
+        };
+        yield* service((traces) => traces.saveReview(workspace, payload));
+        yield* Effect.flip(service((traces) => traces.detail(other, sourceId, cardId)));
+        yield* Effect.flip(service((traces) => traces.saveReview(other, payload)));
+        expect(
+          yield* Effect.promise(() =>
+            NodeFSP.readdir(NodePath.join(workspace, ".t3/trace-review")),
+          ),
+        ).toEqual([sourceId]);
+        expect(yield* Effect.promise(() => NodeFSP.readdir(external, { recursive: true }))).toEqual(
+          before,
+        );
+        expect(yield* read(NodePath.join(external, "curated/train.jsonl"))).toBe(
+          '{"trace_id":"external"}\n',
+        );
+        expect(yield* read(pointer)).toBe(pointerBytes);
+      }),
+  );
+  it.effect("fails closed when a parent is swapped after opening the temporary handle", () =>
+    Effect.gen(function* () {
+      const { workspace, payload } = yield* reviewFixture;
+      const outside = yield* fixture;
+      vi.stubEnv("T3_FORK_TRACES_CARD_WRITE", "on");
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+      const open = NodeFS.promises.open;
+      using _restore = { [Symbol.dispose]: NodeModule.syncBuiltinESMExports };
+      using _swap = vi
+        .spyOn(NodeFS.promises, "open")
+        .mockImplementation(async (path, flags, mode) => {
+          const handle = await open(path, flags, mode);
+          if (String(path).endsWith(".tmp")) {
+            const close = handle.close.bind(handle);
+            handle.close = async () => {
+              await close();
+              const parent = NodePath.dirname(String(path));
+              await NodeFSP.rename(parent, parent + "-original");
+              await NodeFSP.symlink(outside, parent, "junction");
+            };
+          }
+          return handle;
+        });
+      NodeModule.syncBuiltinESMExports();
+      expect(
+        yield* Effect.flip(service((traces) => traces.saveReview(workspace, payload))),
+      ).toMatchObject({ reason: "invalid_request" });
+      expect(yield* Effect.promise(() => NodeFSP.readdir(outside))).toEqual([".t3", "curated"]);
+    }),
+  );
+});
 
 describe("working trace read boundary", () => {
   it.effect(

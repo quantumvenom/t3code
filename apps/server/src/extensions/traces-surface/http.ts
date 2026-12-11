@@ -1,5 +1,6 @@
 import {
   AuthFilesystemReadScope,
+  AuthFilesystemWriteScope,
   AuthOrchestrationReadScope,
   AuthOrchestrationOperateScope,
   EnvironmentHttpApi,
@@ -15,6 +16,7 @@ import { requireEnvironmentScope } from "../../auth/http.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import { forkExtensions } from "../forkExtensions.ts";
+import { tracesCardWriteEnabled } from "./cardWriteGate.ts";
 import * as TracesService from "./TracesService.ts";
 import * as PrimeBridge from "./primeBridge.ts";
 
@@ -65,13 +67,29 @@ export const layer = HttpApiBuilder.group(
         "capabilities",
         Effect.fn("TracesHttp.capabilities")(function* () {
           yield* authorize;
+          const canWrite = yield* requireEnvironmentScope(AuthFilesystemWriteScope).pipe(
+            Effect.andThen(requireEnvironmentScope(AuthOrchestrationReadScope)),
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
+          );
           return {
             tracesEnabled: true,
             workingRead: true,
             primeConfigured: prime.configured(),
-            cardWrite: false as const,
+            cardWrite: tracesCardWriteEnabled() && canWrite,
             version: 1 as const,
           };
+        }),
+      )
+      .handle(
+        "saveReview",
+        Effect.fn("TracesHttp.saveReview")(function* ({ payload }) {
+          yield* requireEnvironmentScope(AuthFilesystemWriteScope).pipe(
+            Effect.mapError(() => new TracesAccessDenied({})),
+          );
+          if (!tracesCardWriteEnabled())
+            return yield* new TracesUnavailable({ reason: "disabled" });
+          return yield* traces.saveReview(yield* workspace(payload.threadId), payload);
         }),
       )
       .handle(

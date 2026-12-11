@@ -2,6 +2,7 @@ export interface ForkExtensionEnvironment {
   readonly T3_FORK_EXTENSIONS?: string | undefined;
   readonly T3_FORK_TRACES_ENABLED?: string | undefined;
   readonly T3_FORK_PRESETS_ENABLED?: string | undefined;
+  readonly T3_FORK_TRACES_CARD_WRITE?: string | undefined;
 }
 
 export function resolveForkExtensions(environment: ForkExtensionEnvironment) {
@@ -20,5 +21,12 @@ export function forkExtensionDefines(environment: ForkExtensionEnvironment) {
       `import.meta.env.${name}`,
       JSON.stringify(environment[name as keyof ForkExtensionEnvironment] ?? "on"),
     ]),
+  );
+}
+
+export function resolveTracesCardWrite(environment: ForkExtensionEnvironment) {
+  return (
+    resolveForkExtensions(environment).tracesSurfaceEnabled &&
+    environment.T3_FORK_TRACES_CARD_WRITE === "on"
   );
 }
