@@ -186,6 +186,7 @@ async function readAt(
 interface ResolvedRegistry {
   readonly resolution: TraceResolution;
   readonly roots: ReadonlyMap<string, AuthorizedSource>;
+  readonly configuredRoots: ReadonlyArray<string>;
 }
 
 async function resolveRegistry(
@@ -207,6 +208,7 @@ async function resolveRegistry(
       diagnostic: "Register datasets in .t3/trace-pointers.json in this workspace.",
     },
     roots: new Map(),
+    configuredRoots: [],
   } as const;
   const file = NodePath.join(root, ".t3", "trace-pointers.json");
   try {
@@ -235,9 +237,11 @@ async function resolveRegistry(
       return fail("invalid_request");
     const sources: TraceSource[] = [];
     const roots = new Map<string, AuthorizedSource>();
+    const configuredRoots: string[] = [];
     for (const [name, dataset] of Object.entries(registry.datasets)) {
       safePath(dataset.root);
       const requested = NodePath.resolve(root, dataset.root);
+      if (localPath(dataset.root)) configuredRoots.push(requested);
       const sourceId = digest(`${root}\0${name}\0${dataset.root}`);
       const hosts = anchors.filter((host) => inside(host.canonicalPath, requested));
       const authorized = localPath(dataset.root) && (inside(root, requested) || hosts.length > 0);
@@ -276,6 +280,7 @@ async function resolveRegistry(
         diagnostic: null,
       },
       roots,
+      configuredRoots,
     };
   } catch (cause) {
     if (signal.aborted) throw cause;
@@ -288,6 +293,7 @@ async function resolveRegistry(
           "Invalid trace registry. Check version 1, unique dataset names, active selection, and local paths. The file was preserved.",
       },
       roots: new Map(),
+      configuredRoots: [],
     };
   }
 }
@@ -400,7 +406,11 @@ async function list(
             : "Oversized record skipped within the read budget. Continue to the next page.",
         };
       }
-      const line = bytes.subarray(start, end);
+      const rawLine = bytes.subarray(start, end);
+      const line =
+        rawLine.length > 0 && rawLine[rawLine.length - 1] === 13
+          ? rawLine.subarray(0, rawLine.length - 1)
+          : rawLine;
       const lineOffset = offset + start;
       const nextOffset = offset + end + (newline === -1 ? 0 : 1);
       start = end + 1;
@@ -461,14 +471,14 @@ async function list(
   };
 }
 
-async function detail(
+async function verifyCardRow(
   workspace: string,
   sourceId: string,
   traceId: string,
   signal: AbortSignal,
   anchors: ReadonlyArray<ApprovedAnchor>,
   registry?: ResolvedRegistry,
-): Promise<TraceDetail> {
+): Promise<{ readonly canonicalCardId: string; readonly card: TraceDetail }> {
   const root = registry
     ? authorizedRoot(registry, sourceId)
     : await sourceRoot(workspace, sourceId, signal, anchors);
@@ -486,8 +496,30 @@ async function detail(
     length > TRACE_READ_LIMITS.lineBytes
   )
     return fail("invalid_request");
-  const { bytes, canonicalFile } = await readAt(root, file, offset, length, signal);
-  if (bytes.length !== length || digest(bytes) !== hash) return fail("unavailable");
+  const windowStart = offset > 0 ? offset - 1 : 0;
+  const prefix = offset - windowStart;
+  const { bytes: window, canonicalFile } = await readAt(
+    root,
+    file,
+    windowStart,
+    prefix + length + 2,
+    signal,
+  );
+  if (prefix === 1 && window[0] !== 10) return fail("unavailable");
+  if (window.length < prefix + length) return fail("unavailable");
+  const bytes = window.subarray(prefix, prefix + length);
+  const tail = window.subarray(prefix + length);
+  const validTerminator =
+    tail.length === 0 ||
+    tail[0] === 10 ||
+    (tail[0] === 13 && (tail.length === 1 || tail[1] === 10));
+  if (
+    !validTerminator ||
+    bytes.includes(10) ||
+    bytes[bytes.length - 1] === 13 ||
+    digest(bytes) !== hash
+  )
+    return fail("unavailable");
   const canonicalCardId = token([canonicalFile, offset, bytes.length, digest(bytes)]);
   const value = decodeJson(bytes.toString("utf8"));
   const card = traceDetail(value, canonicalCardId, {
@@ -496,6 +528,25 @@ async function detail(
     byteOffset: offset,
     digest: hash,
   });
+  return { canonicalCardId, card };
+}
+
+async function detail(
+  workspace: string,
+  sourceId: string,
+  traceId: string,
+  signal: AbortSignal,
+  anchors: ReadonlyArray<ApprovedAnchor>,
+  registry?: ResolvedRegistry,
+): Promise<TraceDetail> {
+  const { canonicalCardId, card } = await verifyCardRow(
+    workspace,
+    sourceId,
+    traceId,
+    signal,
+    anchors,
+    registry,
+  );
   const review = await readReview(workspace, sourceId, canonicalCardId);
   return { ...card, ...review, summary: { ...card.summary, ...review } };
 }
@@ -565,7 +616,7 @@ export const layer = Layer.effect(
               input.sourceId,
               true,
             );
-            const card = await detail(
+            const { canonicalCardId } = await verifyCardRow(
               workspace,
               input.sourceId,
               input.cardId,
@@ -581,8 +632,9 @@ export const layer = Layer.effect(
             return saveReview(
               workspace,
               protectedRoots,
-              { ...input, cardId: card.summary.id },
+              { ...input, cardId: canonicalCardId },
               signal,
+              registry.configuredRoots,
             );
           },
           catch: (cause) =>

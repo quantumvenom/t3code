@@ -750,17 +750,114 @@ describe("working trace read boundary", () => {
           "no-cutoff",
           null,
         );
-        expect(withoutCutoff.observations).toEqual(
-          messages.filter((message) => message.role !== "assistant"),
-        );
+        expect(withoutCutoff.observations).toEqual([]);
+        expect(withoutCutoff.summary.snippet).toBe("[]");
         expect(withoutCutoff.outcome).toMatchObject({
-          messages: messages.filter((message) => message.role === "assistant"),
+          messages,
           output: "UNCLASSIFIED-OUTCOME",
         });
+        const explicitAssistant = traceDetail(
+          {
+            as_of: "2026-03-02T09:00:00Z",
+            observations: [
+              { role: "assistant", timestamp: "2026-03-03T09:00:00Z", content: "Following day" },
+            ],
+          },
+          "explicit-assistant",
+          null,
+        );
+        expect(explicitAssistant.observations).toEqual([]);
+        expect(explicitAssistant.summary.snippet).toBe("[]");
+        expect(explicitAssistant.outcome).toMatchObject({
+          observations: [
+            { role: "assistant", timestamp: "2026-03-03T09:00:00Z", content: "Following day" },
+          ],
+        });
+        const invalidDay = traceDetail(
+          {
+            as_of: "2026-03-02T09:00:00Z",
+            messages: [
+              { role: "user", timestamp: "2026-02-30T08:00:00Z", content: "Invalid date" },
+            ],
+          },
+          "invalid-day",
+          null,
+        );
+        expect(invalidDay.observations).toEqual([]);
+        expect(invalidDay.summary.snippet).toBe("[]");
+        const submsAfter = traceDetail(
+          {
+            as_of: "2026-03-02T09:00:00Z",
+            messages: [
+              { role: "user", timestamp: "2026-03-02T09:00:00.000000Z", content: "At cutoff" },
+              { role: "user", timestamp: "2026-03-02T09:00:00.000001Z", content: "After cutoff" },
+            ],
+          },
+          "subms",
+          null,
+        );
+        expect(submsAfter.observations).toEqual([
+          { role: "user", timestamp: "2026-03-02T09:00:00.000000Z", content: "At cutoff" },
+        ]);
+        expect(submsAfter.summary.snippet).not.toContain("After cutoff");
         const invalidCutoff = traceDetail({ ...row, as_of: "invalid" }, "invalid-cutoff", null);
         expect(invalidCutoff.observations).toEqual([]);
         expect(invalidCutoff.summary.snippet).toBe("[]");
         expect(invalidCutoff.outcome).toMatchObject({ messages });
+      }),
+  );
+  it.effect(
+    "blocks overlay writes into an unresolved inactive dataset path and frames CRLF rows canonically",
+    () =>
+      Effect.gen(function* () {
+        yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+        vi.stubEnv("T3_FORK_EXTENSIONS", "on");
+        vi.stubEnv("T3_FORK_TRACES_ENABLED", "on");
+        vi.stubEnv("T3_FORK_TRACES_CARD_WRITE", "on");
+        const workspace = yield* fixture;
+        const crlfRow = '{"trace_id":"crlf","prompt":"Check CRLF"}';
+        yield* write(NodePath.join(workspace, "curated/crlf.jsonl"), `${crlfRow}\r\n`);
+        yield* write(
+          NodePath.join(workspace, ".t3/trace-pointers.json"),
+          JSON.stringify({
+            version: 1,
+            active: "data",
+            datasets: {
+              data: { root: "./curated" },
+              "future-review-dir": { root: "./.t3/trace-review" },
+            },
+          }),
+        );
+        const resolved = yield* service((traces) => traces.resolve(workspace));
+        const sourceId = resolved.sources.find((s) => s.name === "data")!.sourceId;
+        const page = yield* service((traces) => traces.list(workspace, sourceId));
+        expect(page.items).toHaveLength(1);
+        const canonicalId = page.items[0]!.id;
+        // Forged token including trailing \r in byte length must be rejected.
+        const withCr = Buffer.from(`${crlfRow}\r`, "utf8");
+        const crHash = NodeCrypto.createHash("sha256").update(withCr).digest("hex").slice(0, 32);
+        const forgedId = Buffer.from(
+          JSON.stringify(["crlf.jsonl", 0, withCr.length, crHash]),
+        ).toString("base64url");
+        expect(
+          yield* Effect.flip(service((traces) => traces.detail(workspace, sourceId, forgedId))),
+        ).toMatchObject({ reason: "unavailable" });
+        // Unresolved inactive dataset configured at ./.t3/trace-review must block overlay creation.
+        expect(
+          yield* Effect.flip(
+            service((traces) =>
+              traces.saveReview(workspace, {
+                threadId: ThreadId.make("thread-crlf"),
+                sourceId,
+                cardId: canonicalId,
+                expectedRevision: null,
+                status: "approved",
+                notes: "blocked",
+              }),
+            ),
+          ),
+        ).toMatchObject({ reason: "invalid_request" });
+        expect(NodeFS.existsSync(NodePath.join(workspace, ".t3/trace-review"))).toBe(false);
       }),
   );
   it.effect(

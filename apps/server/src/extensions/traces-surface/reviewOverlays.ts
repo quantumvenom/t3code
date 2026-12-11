@@ -142,11 +142,39 @@ const inside = (root: string, target: string) => {
     relative !== ".." && !relative.startsWith(`..${NodePath.sep}`) && !NodePath.isAbsolute(relative)
   );
 };
-async function protectDatasets(root: string, protectedRoots: ReadonlyArray<string>) {
+async function canonicalConfigured(target: string): Promise<string> {
+  const resolved = NodePath.resolve(target);
+  const tail: string[] = [];
+  let cursor = resolved;
+  for (;;) {
+    try {
+      const real = await NodeFSP.realpath(cursor);
+      return tail.length ? NodePath.join(real, ...tail.reverse()) : real;
+    } catch (error) {
+      if (!missing(error)) invalid();
+      const parent = NodePath.dirname(cursor);
+      if (parent === cursor) return resolved;
+      tail.push(NodePath.basename(cursor));
+      cursor = parent;
+    }
+  }
+}
+
+async function protectDatasets(
+  root: string,
+  protectedRoots: ReadonlyArray<string>,
+  configuredRoots: ReadonlyArray<string> = [],
+) {
   const control = NodePath.join(root, ".t3");
   for (const dataset of protectedRoots) {
     if ((await NodeFSP.realpath(dataset)) !== dataset) invalid();
     if (inside(dataset, control) || inside(control, dataset)) invalid();
+  }
+  for (const configured of configuredRoots) {
+    const resolved = NodePath.resolve(configured);
+    if (inside(resolved, control) || inside(control, resolved)) invalid();
+    const canonical = await canonicalConfigured(resolved);
+    if (inside(canonical, control) || inside(control, canonical)) invalid();
   }
 }
 async function commitLock(pins: ReadonlyArray<DirectoryPin>, target: string, signal: AbortSignal) {
@@ -214,17 +242,19 @@ export async function saveReview(
   protectedRoots: ReadonlyArray<string>,
   input: TraceReviewSave,
   signal: AbortSignal,
+  configuredRoots: ReadonlyArray<string> = [],
 ) {
   assertWrite();
   const payload = decodeSave(input, { onExcessProperty: "error" });
   signal.throwIfAborted();
   const root = await NodeFSP.realpath(workspace);
-  await protectDatasets(root, protectedRoots);
+  await protectDatasets(root, protectedRoots, configuredRoots);
   const pinned = await directories(root, payload.sourceId, true);
   if (!pinned) return invalid();
   const target = overlayFile(pinned, payload.cardId);
-  // wx is the kernel's cross-process authority on both platforms. On Windows its open child
-  // handle also prevents sourceDir/ancestor rename or removal until commit and verification finish.
+  // wx is the kernel's cross-process lock authority on both platforms. On Windows its open child
+  // handle pins sourceDir/ancestors across the commit window; initial directory creation and final
+  // unlink remain userland Node.js pathname operations under the server OS user boundary.
   const lock = await commitLock(pinned, target, signal);
   try {
     assertWrite();
