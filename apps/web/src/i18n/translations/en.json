@@ -23244,5 +23244,8 @@
   "47870f4ef5fc4eec": "Orchestration",
   "936f8c6656683ea0": "Working & Prime Traces",
   "3e5a40f62c816580": "Working datasets",
-  "4bd34a9577bdfa02": "Prime Traces"
+  "4bd34a9577bdfa02": "Prime Traces",
+  "1c8cf147ce3a6d41": "The composer has an unsent draft. Choose how to stage this prompt.",
+  "1bbc8fa07f8aa484": "Append to draft",
+  "80b7841d3d76e4d2": "Replace draft"
 }

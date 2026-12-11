@@ -400,7 +400,14 @@ function WorkingDataset({
           traceId={selected}
           cardWrite={cardWrite}
           saved={reviews[selected]}
-          onSaved={(value) => setReviews((current) => ({ ...current, [selected]: value }))}
+          onSaved={(value) => {
+            setReviews((current) => ({ ...current, [selected]: value }));
+            if (filter !== "all" && (value.overlay?.status ?? "pending") !== filter) {
+              const remaining = visible.filter((item) => item.id !== selected);
+              const next = remaining[Math.min(Math.max(index, 0), remaining.length - 1)]?.id;
+              setSelected((current) => (current === selected ? next : current));
+            }
+          }}
           onPrevious={index > 0 ? () => setSelected(visible[index - 1]!.id) : undefined}
           onNext={
             index >= 0 && index + 1 < visible.length

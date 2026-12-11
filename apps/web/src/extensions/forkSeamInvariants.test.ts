@@ -58,6 +58,7 @@ const git = (...args: string[]) =>
     maxBuffer: 16 * 1024 * 1024,
   });
 const snapshots = ["HEAD", ":", "working"] as const;
+const remediationCatalogKeys = ["1c8cf147ce3a6d41", "1bbc8fa07f8aa484", "80b7841d3d76e4d2"];
 const sourceAt = (snapshot: (typeof snapshots)[number], path: string) =>
   snapshot === "working"
     ? NodeFS.readFileSync(NodePath.resolve(root, path), "utf8")
@@ -70,6 +71,19 @@ function restoreHooks(path: string, source: string) {
 
 describe("fork extension boundaries", () => {
   it("adds no Phase 2 upstream seams and keeps overlay writes independently opt-in", () => {
+    const remediationPaths = [
+      ...git("diff", "--name-only", "d843c0885c5fd6c2cdde9eaedb6d7a232cdfa90e").trim().split("\n"),
+      ...git("ls-files", "--others", "--exclude-standard").trim().split("\n"),
+    ].filter(Boolean);
+    for (const path of remediationPaths)
+      expect(
+        ["packages/contracts", "apps/server", "apps/web"].some((owner) =>
+          path.startsWith(`${owner}/src/extensions/traces-surface/`),
+        ) ||
+          path === "apps/web/src/extensions/forkSeamInvariants.test.ts" ||
+          forkSeamManifest.generatedCatalogs.includes(path),
+        `Remediation changed an upstream seam: ${path}`,
+      ).toBe(true);
     const paths = [
       ...git("diff", "--name-only", "cc515778c7daa24429835e691ff98a2218017498").trim().split("\n"),
       ...git("ls-files", "--others", "--exclude-standard").trim().split("\n"),
@@ -183,7 +197,7 @@ describe("fork extension boundaries", () => {
             .filter((key) => !Object.hasOwn(before, key))
             .sort(),
           `${snapshot}:${path}: declared catalog keys`,
-        ).toEqual([...forkSeamManifest.addedCatalogKeys].sort());
+        ).toEqual([...forkSeamManifest.addedCatalogKeys, ...remediationCatalogKeys].sort());
       }
   });
 

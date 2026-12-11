@@ -172,7 +172,12 @@ async function readAt(
       !sameFile(info, await NodeFSP.lstat(candidate))
     )
       return fail("unavailable");
-    return { bytes: buffer.subarray(0, bytesRead), size: info.size, mtime: info.mtimeMs };
+    return {
+      bytes: buffer.subarray(0, bytesRead),
+      size: info.size,
+      mtime: info.mtimeMs,
+      canonicalFile: NodePath.relative(root, canonical),
+    };
   } finally {
     await handle.close();
   }
@@ -188,6 +193,7 @@ async function resolveRegistry(
   signal: AbortSignal,
   anchors: ReadonlyArray<ApprovedAnchor>,
   selectedSourceId?: string,
+  protectAll = false,
 ): Promise<ResolvedRegistry> {
   assertEnabled();
   safePath(workspace);
@@ -238,7 +244,8 @@ async function resolveRegistry(
       let status: TraceSource["status"] = authorized ? "ready" : "forbidden";
       if (
         authorized &&
-        (selectedSourceId ? sourceId === selectedSourceId : name === registry.active)
+        (protectAll ||
+          (selectedSourceId ? sourceId === selectedSourceId : name === registry.active))
       ) {
         try {
           const canonical = await NodeFSP.realpath(requested);
@@ -292,6 +299,10 @@ async function sourceRoot(
   anchors: ReadonlyArray<ApprovedAnchor>,
 ) {
   const registry = await resolveRegistry(workspace, signal, anchors, sourceId);
+  return authorizedRoot(registry, sourceId);
+}
+
+function authorizedRoot(registry: ResolvedRegistry, sourceId: string) {
   if (
     registry.resolution.sources.some(
       (source) => source.sourceId === sourceId && source.status === "forbidden",
@@ -456,8 +467,11 @@ async function detail(
   traceId: string,
   signal: AbortSignal,
   anchors: ReadonlyArray<ApprovedAnchor>,
+  registry?: ResolvedRegistry,
 ): Promise<TraceDetail> {
-  const root = await sourceRoot(workspace, sourceId, signal, anchors);
+  const root = registry
+    ? authorizedRoot(registry, sourceId)
+    : await sourceRoot(workspace, sourceId, signal, anchors);
   const [file, offset, length, hash] = decodeToken(traceId);
   if (
     typeof file !== "string" ||
@@ -472,16 +486,17 @@ async function detail(
     length > TRACE_READ_LIMITS.lineBytes
   )
     return fail("invalid_request");
-  const { bytes } = await readAt(root, file, offset, length, signal);
-  if (digest(bytes) !== hash) return fail("unavailable");
+  const { bytes, canonicalFile } = await readAt(root, file, offset, length, signal);
+  if (bytes.length !== length || digest(bytes) !== hash) return fail("unavailable");
+  const canonicalCardId = token([canonicalFile, offset, bytes.length, digest(bytes)]);
   const value = decodeJson(bytes.toString("utf8"));
-  const card = traceDetail(value, traceId, {
+  const card = traceDetail(value, canonicalCardId, {
     dataset: sourceId,
-    file,
+    file: canonicalFile,
     byteOffset: offset,
     digest: hash,
   });
-  const review = await readReview(workspace, sourceId, traceId);
+  const review = await readReview(workspace, sourceId, canonicalCardId);
   return { ...card, ...review, summary: { ...card.summary, ...review } };
 }
 
@@ -543,8 +558,32 @@ export const layer = Layer.effect(
           try: async (signal) => {
             if (!tracesCardWriteEnabled()) return fail("disabled");
             const input = decodeReviewSave(payload, { onExcessProperty: "error" });
-            await detail(workspace, input.sourceId, input.cardId, signal, anchors);
-            return saveReview(workspace, input, signal);
+            const registry = await resolveRegistry(
+              workspace,
+              signal,
+              anchors,
+              input.sourceId,
+              true,
+            );
+            const card = await detail(
+              workspace,
+              input.sourceId,
+              input.cardId,
+              signal,
+              anchors,
+              registry,
+            );
+            for (const anchor of anchors) await verifyAnchor(anchor);
+            const protectedRoots = [
+              ...[...registry.roots.values()].map((source) => source.rootPath),
+              ...anchors.map((anchor) => anchor.canonicalPath),
+            ];
+            return saveReview(
+              workspace,
+              protectedRoots,
+              { ...input, cardId: card.summary.id },
+              signal,
+            );
           },
           catch: (cause) =>
             isReviewConflict(cause) || isTracesUnavailable(cause)

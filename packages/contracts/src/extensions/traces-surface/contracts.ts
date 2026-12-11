@@ -143,6 +143,7 @@ export const TraceDetail = Schema.Struct({
   summary: TraceSummary,
   observations: Schema.Json,
   decision: Schema.Json,
+  outcome: Schema.Json,
   metadata: Schema.Json,
   provenance: Schema.Json,
 });

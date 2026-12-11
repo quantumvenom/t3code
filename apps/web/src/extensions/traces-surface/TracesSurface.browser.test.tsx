@@ -18,6 +18,8 @@ const state = vi.hoisted(() => ({
   resolved: true,
   cardWrite: false,
   conflict: false,
+  mixedTimeline: false,
+  extraCard: false,
   writes: [] as TraceReviewSave[],
 }));
 vi.mock("../serverGates", () => ({
@@ -73,6 +75,7 @@ vi.mock("./workingTraces", async () => {
       summary,
       observations: [{ quote: "Vendor said 3 weeks" }],
       decision: "Confirm lead time?",
+      outcome: null,
       metadata: { outcome: "POST-CUTOFF-SECRET" },
       provenance: { file: "train.jsonl" },
     }),
@@ -87,9 +90,53 @@ vi.mock("./workingTraces", async () => {
         verbatim_quotes: ["Three weeks"],
         draft_body: "Please confirm",
       },
+      outcome: null,
       metadata: { outcome: "SECOND-OUTCOME" },
       provenance: null,
     }),
+  );
+  const thirdSummary = { ...summary, id: "row-3", trace_id: "quote-3" };
+  const thirdDetail = Atom.make(
+    AsyncResult.success({
+      summary: thirdSummary,
+      observations: "Third prompt",
+      decision: null,
+      outcome: null,
+      metadata: null,
+      provenance: null,
+    }),
+  );
+  const threeCards = Atom.make(
+    AsyncResult.success({
+      items: [summary, { ...summary, id: "row-2", trace_id: "quote-2" }, thirdSummary],
+      nextCursor: null,
+      diagnostic: null,
+    }),
+  );
+  const mixedMessages = [
+    { role: "user", timestamp: "2026-12-01T10:00:00Z", content: "PRE-CUTOFF-EVIDENCE" },
+    { role: "assistant", timestamp: "2026-12-01T11:00:00Z", content: "MIXED-TIMELINE-OUTCOME" },
+    { role: "user", content: "UNVERIFIED-MESSAGE" },
+  ];
+  const mixed = {
+    overlay: null,
+    reviewRevision: null,
+    summary: {
+      ...summary,
+      id: "row-mixed",
+      trace_id: "mixed-timeline",
+      as_of: "2026-12-01T10:00:00Z",
+      snippet: JSON.stringify(mixedMessages.slice(0, 1)),
+    },
+    observations: mixedMessages.slice(0, 1),
+    outcome: { messages: mixedMessages.slice(1) },
+    decision: null,
+    metadata: null,
+    provenance: null,
+  };
+  const mixedDetail = Atom.make(AsyncResult.success(mixed));
+  const mixedList = Atom.make(
+    AsyncResult.success({ items: [mixed.summary], nextCursor: null, diagnostic: null }),
   );
   const capabilities = [false, true].map((cardWrite) =>
     Atom.make(
@@ -115,9 +162,15 @@ vi.mock("./workingTraces", async () => {
       state.workingReads++;
       return resolution;
     },
-    tracesQuery: () => list,
+    tracesQuery: () => (state.mixedTimeline ? mixedList : state.extraCard ? threeCards : list),
     traceDetailQuery: ({ input }: { input: { traceId: string } }) =>
-      input.traceId === "row-2" ? secondDetail : detail,
+      input.traceId === "row-mixed"
+        ? mixedDetail
+        : input.traceId === "row-3"
+          ? thirdDetail
+          : input.traceId === "row-2"
+            ? secondDetail
+            : detail,
     capabilitiesQuery: () => capabilities[state.cardWrite ? 1 : 0],
     saveLocalReview: async (_environmentId: unknown, input: TraceReviewSave) => {
       state.writes.push(input);
@@ -144,6 +197,19 @@ vi.mock("./workingTraces", async () => {
 });
 
 const ref = { environmentId: EnvironmentId.make("local"), threadId: ThreadId.make("parent") };
+function setup() {
+  Object.assign(state, {
+    workingReads: 0,
+    enabled: true,
+    resolved: true,
+    cardWrite: false,
+    conflict: false,
+    mixedTimeline: false,
+    extraCard: false,
+    writes: [],
+  });
+  useComposerDraftStore.getState().setPrompt(ref, "");
+}
 function panelProps(): RightPanelTabsProps {
   const noop = () => {};
   return {
@@ -193,6 +259,7 @@ function panelProps(): RightPanelTabsProps {
 }
 
 it("keeps native discovery independent of working pointers and opens a read-only trace inspector", async () => {
+  setup();
   state.workingReads = 0;
   state.enabled = true;
   state.cardWrite = false;
@@ -220,6 +287,7 @@ it("keeps native discovery independent of working pointers and opens a read-only
 });
 
 it("reviews cards blind, stages a draft, navigates with scoped shortcuts and reloads conflicts", async () => {
+  setup();
   state.enabled = true;
   state.cardWrite = true;
   state.conflict = false;
@@ -288,7 +356,87 @@ it("reviews cards blind, stages a draft, navigates with scoped shortcuts and rel
   state.cardWrite = false;
 });
 
+it("keeps mixed-timeline outcomes out of the snippet and blind editor until Reveal", async () => {
+  setup();
+  state.mixedTimeline = true;
+  await using screen = await render(<TracesSurface threadRef={ref} />);
+  await screen.getByRole("tab", { name: "Working & Prime Traces" }).click();
+  const row = screen.getByRole("button", { name: /mixed-timeline/ });
+  await expect.element(row).toBeVisible();
+  expect(row.element().textContent).toContain("PRE-CUTOFF-EVIDENCE");
+  expect(row.element().textContent).not.toMatch(/MIXED-TIMELINE-OUTCOME|UNVERIFIED-MESSAGE/);
+  await row.click();
+  const editor = screen.getByRole("region", { name: "Local card editor" });
+  await expect.element(editor.getByText(/PRE-CUTOFF-EVIDENCE/)).toBeVisible();
+  await expect.element(editor.getByText(/MIXED-TIMELINE-OUTCOME/)).not.toBeVisible();
+  await expect.element(editor.getByText(/UNVERIFIED-MESSAGE/)).not.toBeVisible();
+  await screen.getByText("Reveal post-cutoff outcome").click();
+  await expect.element(editor.getByText(/MIXED-TIMELINE-OUTCOME/)).toBeVisible();
+  await expect.element(editor.getByText(/UNVERIFIED-MESSAGE/)).toBeVisible();
+  expect(row.element().textContent).not.toContain("MIXED-TIMELINE-OUTCOME");
+});
+
+it("preserves unsent drafts until Append or Replace is explicitly chosen and never sends", async () => {
+  setup();
+  useComposerDraftStore.getState().setPrompt(ref, "My unsent work");
+  await using screen = await render(<TracesSurface threadRef={ref} />);
+  await screen.getByRole("tab", { name: "Working & Prime Traces" }).click();
+  await screen.getByRole("button", { name: /quote-1/ }).click();
+  await screen.getByRole("button", { name: "Stage revision prompt" }).click();
+  expect(useComposerDraftStore.getState().getComposerDraft(ref)?.prompt).toBe("My unsent work");
+  await screen.getByRole("button", { name: "Cancel", exact: true }).click();
+  expect(useComposerDraftStore.getState().getComposerDraft(ref)?.prompt).toBe("My unsent work");
+  await screen.getByRole("button", { name: "Stage revision prompt" }).click();
+  useComposerDraftStore.getState().setPrompt(ref, "My newer unsent work");
+  await screen.getByRole("button", { name: "Append to draft", exact: true }).click();
+  expect(useComposerDraftStore.getState().getComposerDraft(ref)?.prompt).toMatch(
+    /^My newer unsent work\n\nRevise card quote-1/,
+  );
+  await screen.getByRole("button", { name: "Stage revision prompt" }).click();
+  await screen.getByRole("button", { name: "Replace draft", exact: true }).click();
+  expect(useComposerDraftStore.getState().getComposerDraft(ref)?.prompt).toMatch(
+    /^Revise card quote-1/,
+  );
+  useComposerDraftStore.getState().setPrompt(ref, "  \n ");
+  await screen.getByRole("button", { name: "Stage revision prompt" }).click();
+  await expect
+    .element(screen.getByRole("button", { name: "Append to draft" }))
+    .not.toBeInTheDocument();
+  expect(useComposerDraftStore.getState().getComposerDraft(ref)?.prompt).toMatch(
+    /^Revise card quote-1/,
+  );
+  expect(state.writes).toEqual([]);
+});
+
+it("advances after approval leaves Pending, preserving next/previous navigation and empty state", async () => {
+  setup();
+  state.cardWrite = true;
+  state.extraCard = true;
+  await using screen = await render(<TracesSurface threadRef={ref} />);
+  await screen.getByRole("tab", { name: "Working & Prime Traces" }).click();
+  await screen.getByRole("combobox", { name: "Review status" }).selectOptions("pending");
+  await screen.getByRole("button", { name: /quote-1/ }).click();
+  await screen.getByRole("button", { name: "Approve (a)" }).click();
+  await expect.element(screen.getByRole("button", { name: /quote-1/ })).not.toBeInTheDocument();
+  await expect
+    .element(screen.getByRole("button", { name: /quote-2/ }))
+    .toHaveAttribute("aria-pressed", "true");
+  await expect.element(screen.getByRole("button", { name: "Next (j)" })).toBeEnabled();
+  await userEvent.keyboard("j");
+  await expect.element(screen.getByText("Third prompt")).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Previous (k)" })).toBeEnabled();
+  await screen.getByRole("button", { name: "Approve (a)" }).click();
+  await expect.element(screen.getByText("Second prompt")).toBeVisible();
+  await screen.getByRole("button", { name: "Approve (a)" }).click();
+  await expect.element(screen.getByText("No traces in this page.")).toBeVisible();
+  await expect
+    .element(screen.getByRole("region", { name: "Local card editor" }))
+    .not.toBeInTheDocument();
+  expect(state.writes.map((write) => write.cardId)).toEqual(["row-1", "row-3", "row-2"]);
+});
+
 it("opens the same singleton from the empty launcher and populated plus menu", async () => {
+  setup();
   recordTracesGate(ref.environmentId, true);
   useRightPanelStore.setState({ byThreadKey: {} });
   const props = panelProps();
@@ -318,6 +466,7 @@ it("opens the same singleton from the empty launcher and populated plus menu", a
 });
 
 it("drops a persisted surface when its server disables the extension", async () => {
+  setup();
   recordTracesGate(ref.environmentId, true);
   state.enabled = false;
   useRightPanelStore.setState({ byThreadKey: {} });
@@ -333,6 +482,7 @@ it("drops a persisted surface when its server disables the extension", async () 
 });
 
 it("retains a mounted cold Traces tab until an authoritative response and renders after enable", async () => {
+  setup();
   state.resolved = false;
   state.enabled = false;
   const key = scopedThreadKey(ref);

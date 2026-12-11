@@ -3,6 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
+import * as NodeTimersPromises from "node:timers/promises";
 import {
   TraceReviewConflict,
   TraceReviewOverlay,
@@ -135,35 +136,101 @@ export async function readReview(workspace: string, sourceId: string, cardId: st
   const pins = await directories(workspace, sourceId, false);
   return pins === null ? absent : readFile(pins, overlayFile(pins, cardId));
 }
-const writers = new Map<string, Promise<void>>();
-async function serialized<A>(key: string, run: () => Promise<A>): Promise<A> {
-  const previous = writers.get(key) ?? Promise.resolve();
-  let release!: () => void;
-  const current = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  writers.set(key, current);
-  await previous;
-  try {
-    return await run();
-  } finally {
-    release();
-    if (writers.get(key) === current) writers.delete(key);
+const inside = (root: string, target: string) => {
+  const relative = NodePath.relative(root, target);
+  return (
+    relative !== ".." && !relative.startsWith(`..${NodePath.sep}`) && !NodePath.isAbsolute(relative)
+  );
+};
+async function protectDatasets(root: string, protectedRoots: ReadonlyArray<string>) {
+  const control = NodePath.join(root, ".t3");
+  for (const dataset of protectedRoots) {
+    if ((await NodeFSP.realpath(dataset)) !== dataset) invalid();
+    if (inside(dataset, control) || inside(control, dataset)) invalid();
   }
+}
+async function commitLock(pins: ReadonlyArray<DirectoryPin>, target: string, signal: AbortSignal) {
+  const path = target + ".lock";
+  for (let attempt = 0; attempt < 80; attempt++) {
+    assertWrite();
+    signal.throwIfAborted();
+    await verify(pins);
+    let handle: NodeFSP.FileHandle;
+    try {
+      handle = await NodeFSP.open(path, "wx+", 0o600);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      const live = await NodeFSP.lstat(path).catch((cause: unknown) => {
+        if (missing(cause)) return null;
+        throw cause;
+      });
+      if (live && (live.isSymbolicLink() || !live.isFile() || live.nlink !== 1)) invalid();
+      // Never age-steal an abandoned lock: a paused live writer or a reused PID is indistinguishable.
+      await NodeTimersPromises.setTimeout(Math.min(10 * 2 ** attempt, 100), undefined, { signal });
+      continue;
+    }
+    let opened: NodeFS.Stats | undefined;
+    const check = async () => {
+      await verify(pins);
+      const live = await NodeFSP.lstat(path);
+      if (
+        !opened ||
+        !opened.isFile() ||
+        opened.nlink !== 1 ||
+        live.isSymbolicLink() ||
+        live.nlink !== 1 ||
+        !identity(opened, await handle.stat()) ||
+        !identity(opened, live) ||
+        (await NodeFSP.realpath(path)) !== path
+      )
+        invalid();
+    };
+    const release = async () => {
+      try {
+        await check();
+        await NodeFSP.unlink(path);
+      } catch {
+        /* Changed ownership: never remove another writer's lock. */
+      } finally {
+        await handle.close();
+      }
+    };
+    try {
+      opened = await handle.stat();
+      await check();
+      return { check, release };
+    } catch (error) {
+      await release();
+      throw error;
+    }
+  }
+  throw new TracesUnavailable({ reason: "unavailable" });
 }
 function assertWrite() {
   if (!tracesCardWriteEnabled()) throw new TracesUnavailable({ reason: "disabled" });
 }
-export async function saveReview(workspace: string, input: TraceReviewSave, signal: AbortSignal) {
+export async function saveReview(
+  workspace: string,
+  protectedRoots: ReadonlyArray<string>,
+  input: TraceReviewSave,
+  signal: AbortSignal,
+) {
   assertWrite();
   const payload = decodeSave(input, { onExcessProperty: "error" });
+  signal.throwIfAborted();
   const root = await NodeFSP.realpath(workspace);
-  const key = `${root}\0${payload.sourceId}\0${sha256(payload.cardId)}`;
-  return serialized(key, async () => {
+  await protectDatasets(root, protectedRoots);
+  const pinned = await directories(root, payload.sourceId, true);
+  if (!pinned) return invalid();
+  const target = overlayFile(pinned, payload.cardId);
+  // wx is the kernel's cross-process authority on both platforms. On Windows its open child
+  // handle also prevents sourceDir/ancestor rename or removal until commit and verification finish.
+  const lock = await commitLock(pinned, target, signal);
+  try {
     assertWrite();
     signal.throwIfAborted();
-    let pins = await directories(root, payload.sourceId, false);
-    const current = pins ? await readFile(pins, overlayFile(pins, payload.cardId)) : absent;
+    await lock.check();
+    const current = await readFile(pinned, target);
     const checkRevision = (value: TraceReviewState) => {
       if (payload.expectedRevision !== value.reviewRevision)
         throw new TraceReviewConflict({
@@ -172,10 +239,6 @@ export async function saveReview(workspace: string, input: TraceReviewSave, sign
         });
     };
     checkRevision(current);
-    pins ??= await directories(root, payload.sourceId, true);
-    if (!pins) return invalid();
-    const pinned = pins;
-    const target = overlayFile(pinned, payload.cardId);
     const overlay = decodeOverlay({
       status: payload.status,
       notes: payload.notes ?? "",
@@ -185,20 +248,22 @@ export async function saveReview(workspace: string, input: TraceReviewSave, sign
     });
     const bytes = canonicalJson(overlay);
     const temporary = NodePath.join(pinned.at(-1)!.path, `.${NodeCrypto.randomUUID()}.tmp`);
-    await verify(pinned);
+    await lock.check();
     const handle = await NodeFSP.open(temporary, "wx+", 0o600);
     let closed = false;
+    let opened: NodeFS.Stats | undefined;
     try {
-      const opened = await handle.stat();
+      opened = await handle.stat();
+      const original = opened;
       const verifyTemporary = async () => {
-        await verify(pinned);
+        await lock.check();
         const live = await NodeFSP.lstat(temporary);
         if (
-          !opened.isFile() ||
-          opened.nlink !== 1 ||
+          !original.isFile() ||
+          original.nlink !== 1 ||
           live.isSymbolicLink() ||
-          !identity(opened, await handle.stat()) ||
-          !identity(opened, live) ||
+          !identity(original, await handle.stat()) ||
+          !identity(original, live) ||
           (await NodeFSP.realpath(temporary)) !== temporary
         )
           invalid();
@@ -214,10 +279,22 @@ export async function saveReview(workspace: string, input: TraceReviewSave, sign
       checkRevision(await readFile(pinned, target));
       assertWrite();
       signal.throwIfAborted();
-      await verify(pinned);
+      await lock.check();
       const temporaryInfo = await NodeFSP.lstat(temporary);
       if (!identity(opened, temporaryInfo) || temporaryInfo.isSymbolicLink()) invalid();
-      await NodeFSP.rename(temporary, target);
+      if (payload.expectedRevision === null) {
+        // Atomic no-replace publication: even a writer bypassing the lock cannot be clobbered.
+        try {
+          await NodeFSP.link(temporary, target);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+          checkRevision(await readFile(pinned, target));
+          return invalid();
+        }
+        await lock.check();
+        await NodeFSP.unlink(temporary);
+      } else await NodeFSP.rename(temporary, target);
+      await lock.check();
       const saved = await readFile(pinned, target);
       if (saved.reviewRevision !== sha256(bytes)) invalid();
       return saved;
@@ -225,11 +302,15 @@ export async function saveReview(workspace: string, input: TraceReviewSave, sign
       if (!closed) await handle.close();
       // A swapped parent is never followed even for cleanup.
       try {
-        await verify(pinned);
-        await NodeFSP.unlink(temporary);
+        await lock.check();
+        const live = await NodeFSP.lstat(temporary);
+        if (opened && identity(opened, live) && !live.isSymbolicLink())
+          await NodeFSP.unlink(temporary);
       } catch {
         /* missing temp or changed ownership: leave it untouched */
       }
     }
-  });
+  } finally {
+    await lock.release();
+  }
 }

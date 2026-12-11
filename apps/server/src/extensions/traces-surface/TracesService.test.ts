@@ -5,7 +5,9 @@ import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
 import * as NodeCrypto from "node:crypto";
+import * as NodeChildProcess from "node:child_process";
 import { ThreadId, type TraceReviewSave } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { describe, expect, vi } from "vite-plus/test";
 import { it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -13,6 +15,7 @@ import * as Layer from "effect/Layer";
 import * as TracesService from "./TracesService.ts";
 import * as PrimeBridge from "./primeBridge.ts";
 import { traceDetail } from "./traceRows.ts";
+import { saveReview } from "./reviewOverlays.ts";
 
 const fixture = Effect.acquireRelease(
   Effect.promise(async () => {
@@ -57,6 +60,353 @@ const reviewFixture = Effect.gen(function* () {
 });
 
 describe("workspace review overlays", () => {
+  it.live(
+    "serializes independent processes for first creation and updates without silent overwrites",
+    () =>
+      Effect.gen(function* () {
+        const { workspace, payload } = yield* reviewFixture;
+        const writer = new URL("./reviewOverlays.ts", import.meta.url).href;
+        const directory = NodePath.join(workspace, ".t3/trace-review", payload.sourceId);
+        let revision: string | null = null;
+        for (const phase of ["create", "update"]) {
+          const results = yield* Effect.promise(async () => {
+            let contentions = 0;
+            const children: NodeChildProcess.ChildProcess[] = [];
+            const launches = ["revise", "rejected"].map((status) => {
+              const child = NodeChildProcess.spawn(
+                process.execPath,
+                [
+                  "--input-type=module",
+                  "--eval",
+                  `
+              import fs from 'node:fs';
+              import { syncBuiltinESMExports } from 'node:module';
+              import { saveReview } from ${JSON.stringify(writer)};
+              let release;
+              const released = new Promise(resolve => { release = resolve; });
+              process.on('message', message => { if (message === 'release') release(); });
+              const open = fs.promises.open;
+              fs.promises.open = async (path, ...args) => {
+                if (String(path).endsWith('.tmp')) await released;
+                try { return await open(path, ...args); }
+                catch (error) {
+                  if (String(path).endsWith('.lock') && error.code === 'EEXIST')
+                    process.send({kind:'contended'});
+                  throw error;
+                }
+              };
+              syncBuiltinESMExports();
+              process.once('message', async ({workspace, protectedRoots, payload}) => {
+                try {
+                  const value = await saveReview(workspace, protectedRoots, payload, new AbortController().signal);
+                  process.send({kind:'saved', value});
+                } catch (error) {
+                  process.send({kind:error._tag ?? 'error', revision:error.currentRevision, overlay:error.currentOverlay, message:String(error)});
+                } finally { process.disconnect(); }
+              });
+              process.send({kind:'ready'});
+            `,
+                ],
+                {
+                  env: {
+                    ...process.env,
+                    T3_FORK_EXTENSIONS: "on",
+                    T3_FORK_TRACES_ENABLED: "on",
+                    T3_FORK_TRACES_CARD_WRITE: "on",
+                  },
+                  stdio: ["ignore", "ignore", "pipe", "ipc"],
+                },
+              );
+              children.push(child);
+              let ready!: () => void;
+              const started = new Promise<void>((resolve) => {
+                ready = resolve;
+              });
+              let result:
+                | {
+                    kind: string;
+                    value?: { reviewRevision: string; overlay: unknown };
+                    revision?: string;
+                    overlay?: unknown;
+                  }
+                | undefined;
+              let stderr = "";
+              child.stderr!.on("data", (data: Buffer) => {
+                stderr += data.toString();
+              });
+              child.on("message", (message: typeof result) => {
+                if (message?.kind === "ready") ready();
+                else if (message?.kind === "contended") {
+                  contentions++;
+                  for (const process of children) process.send("release");
+                } else result = message;
+              });
+              const completed = new Promise<NonNullable<typeof result>>((resolve, reject) => {
+                child.once("error", reject);
+                child.once("close", (code) => {
+                  ready();
+                  if (code === 0 && result) resolve(result);
+                  else reject(new Error(`Overlay subprocess failed (${code}): ${stderr}`));
+                });
+              });
+              return { child, started, completed, status };
+            });
+            try {
+              await Promise.all(launches.map((launch) => launch.started));
+              for (const launch of launches)
+                launch.child.send({
+                  workspace,
+                  protectedRoots: [NodePath.join(workspace, "curated")],
+                  payload: {
+                    ...payload,
+                    status: launch.status,
+                    notes: phase + launch.status,
+                    expectedRevision: revision,
+                  },
+                });
+              const values = await Promise.all(launches.map((launch) => launch.completed));
+              expect(contentions).toBeGreaterThan(0);
+              return values;
+            } finally {
+              for (const child of children) if (child.exitCode === null) child.kill();
+            }
+          });
+          expect(results.map((result) => result.kind).sort()).toEqual([
+            "TraceReviewConflict",
+            "saved",
+          ]);
+          const saved = results.find((result) => result.kind === "saved")!.value!;
+          const conflict = results.find((result) => result.kind === "TraceReviewConflict")!;
+          expect(conflict.revision).toBe(saved.reviewRevision);
+          expect(conflict.overlay).toEqual(saved.overlay);
+          const files = yield* Effect.promise(() => NodeFSP.readdir(directory));
+          expect(files).toHaveLength(1);
+          const bytes = yield* read(NodePath.join(directory, files[0]!));
+          expect(JSON.parse(bytes)).toEqual(saved.overlay);
+          expect(NodeCrypto.createHash("sha256").update(bytes).digest("hex")).toBe(
+            saved.reviewRevision,
+          );
+          revision = saved.reviewRevision;
+        }
+      }),
+  );
+
+  it.effect("keys equivalent verified card token spellings to one overlay and one revision", () =>
+    Effect.gen(function* () {
+      const { workspace, payload } = yield* reviewFixture;
+      vi.stubEnv("T3_FORK_TRACES_CARD_WRITE", "on");
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+      const identity = JSON.parse(Buffer.from(payload.cardId, "base64url").toString("utf8"));
+      identity[0] = "./" + identity[0];
+      const alternate = Buffer.from(JSON.stringify(identity, null, 2)).toString("base64url");
+      expect(alternate).not.toBe(payload.cardId);
+      const saved = yield* service((traces) =>
+        traces.saveReview(workspace, { ...payload, cardId: alternate }),
+      );
+      expect(
+        yield* Effect.flip(service((traces) => traces.saveReview(workspace, payload))),
+      ).toMatchObject({ _tag: "TraceReviewConflict", currentRevision: saved.reviewRevision });
+      const updated = yield* service((traces) =>
+        traces.saveReview(workspace, {
+          ...payload,
+          expectedRevision: saved.reviewRevision,
+          notes: "Same canonical card",
+        }),
+      );
+      const detail = yield* service((traces) =>
+        traces.detail(workspace, payload.sourceId, alternate),
+      );
+      expect(detail.summary.id).toBe(payload.cardId);
+      expect(detail).toMatchObject(updated);
+      expect(
+        yield* Effect.promise(() =>
+          NodeFSP.readdir(NodePath.join(workspace, ".t3/trace-review", payload.sourceId)),
+        ),
+      ).toHaveLength(1);
+    }),
+  );
+
+  it.effect(
+    "publishes first creation without replacing a target created after the revision check",
+    () =>
+      Effect.gen(function* () {
+        const { workspace, payload } = yield* reviewFixture;
+        vi.stubEnv("T3_FORK_TRACES_CARD_WRITE", "on");
+        yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+        const bytes = JSON.stringify({
+          status: "rejected",
+          notes: "Late independent creation",
+          editedDecision: null,
+          revisionPrompt: "",
+          updatedAt: "2026-12-11T00:00:00Z",
+        });
+        const link = NodeFS.promises.link;
+        using _restore = { [Symbol.dispose]: NodeModule.syncBuiltinESMExports };
+        using _compete = vi
+          .spyOn(NodeFS.promises, "link")
+          .mockImplementation(async (source, target) => {
+            await NodeFSP.writeFile(target, bytes, { flag: "wx" });
+            return link(source, target);
+          });
+        NodeModule.syncBuiltinESMExports();
+        expect(
+          yield* Effect.flip(service((traces) => traces.saveReview(workspace, payload))),
+        ).toMatchObject({
+          _tag: "TraceReviewConflict",
+          currentOverlay: { notes: "Late independent creation" },
+        });
+        const directory = NodePath.join(workspace, ".t3/trace-review", payload.sourceId);
+        const files = yield* Effect.promise(() => NodeFSP.readdir(directory));
+        expect(files).toHaveLength(1);
+        expect(yield* read(NodePath.join(directory, files[0]!))).toBe(bytes);
+      }),
+  );
+
+  it.effect("never steals an old lock or removes a different lockfile identity", () =>
+    Effect.gen(function* () {
+      const { workspace, payload } = yield* reviewFixture;
+      vi.stubEnv("T3_FORK_TRACES_CARD_WRITE", "on");
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+      const directory = NodePath.join(workspace, ".t3/trace-review", payload.sourceId);
+      yield* Effect.promise(() => NodeFSP.mkdir(directory, { recursive: true }));
+      const lock = NodePath.join(
+        directory,
+        NodeCrypto.createHash("sha256").update(payload.cardId).digest("hex") + ".json.lock",
+      );
+      yield* write(lock, "Uncertain owner");
+      yield* Effect.promise(() => NodeFSP.utimes(lock, 0, 0));
+      // @effect-diagnostics-next-line abortControllerInEffect:off -- cancels actual filesystem lock contention to prove the old lock remains untouched.
+      const controller = new AbortController();
+      const open = NodeFS.promises.open;
+      using _restore = { [Symbol.dispose]: NodeModule.syncBuiltinESMExports };
+      using _abort = vi.spyOn(NodeFS.promises, "open").mockImplementation(async (...args) => {
+        if (String(args[0]) === lock) controller.abort();
+        return open(...args);
+      });
+      NodeModule.syncBuiltinESMExports();
+      yield* Effect.promise(async () => {
+        await expect(
+          saveReview(workspace, [NodePath.join(workspace, "curated")], payload, controller.signal),
+        ).rejects.toMatchObject({ name: "AbortError" });
+      });
+      expect(yield* read(lock)).toBe("Uncertain owner");
+      expect(yield* Effect.promise(() => NodeFSP.readdir(directory))).toEqual([
+        NodePath.basename(lock),
+      ]);
+      yield* Effect.promise(() => NodeFSP.unlink(lock));
+      _abort.mockRestore();
+      using _replace = vi.spyOn(NodeFS.promises, "open").mockImplementation(async (...args) => {
+        const handle = await open(...args);
+        if (String(args[0]) === lock) {
+          await NodeFSP.unlink(lock);
+          await NodeFSP.writeFile(lock, "Different owner");
+        }
+        return handle;
+      });
+      NodeModule.syncBuiltinESMExports();
+      expect(
+        yield* Effect.flip(service((traces) => traces.saveReview(workspace, payload))),
+      ).toMatchObject({ reason: "invalid_request" });
+      expect(yield* read(lock)).toBe("Different owner");
+      expect(yield* Effect.promise(() => NodeFSP.readdir(directory))).toEqual([
+        NodePath.basename(lock),
+      ]);
+    }),
+  );
+
+  it.effect("refuses every protected root overlap before creating any overlay directory", () =>
+    Effect.gen(function* () {
+      const external = yield* fixture;
+      const { payload } = yield* reviewFixture;
+      vi.stubEnv("T3_FORK_TRACES_CARD_WRITE", "on");
+      vi.stubEnv("T3_FORK_TRACES_ALLOWED_ROOTS", JSON.stringify([external]));
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+      for (const layout of ["active", "inactive", "allowlist-only"]) {
+        const workspace = NodePath.join(external, layout);
+        yield* Effect.promise(() => NodeFSP.mkdir(workspace));
+        const before = yield* Effect.promise(() => NodeFSP.readdir(external, { recursive: true }));
+        yield* Effect.promise(async () => {
+          await expect(
+            saveReview(workspace, [external], payload, new AbortController().signal),
+          ).rejects.toMatchObject({ reason: "invalid_request" });
+        });
+        expect(yield* Effect.promise(() => NodeFSP.readdir(external, { recursive: true }))).toEqual(
+          before,
+        );
+        yield* Effect.promise(() => NodeFSP.mkdir(NodePath.join(workspace, ".t3")));
+        const datasets = {
+          local: { root: NodePath.join(external, "curated") },
+          ...(layout === "allowlist-only" ? {} : { ancestor: { root: external } }),
+        };
+        yield* write(NodePath.join(external, "curated/card.jsonl"), '{"trace_id":"protected"}\n');
+        yield* write(
+          NodePath.join(workspace, ".t3/trace-pointers.json"),
+          JSON.stringify({
+            version: 1,
+            active: layout === "active" ? "ancestor" : "local",
+            datasets,
+          }),
+        );
+        const snapshot = yield* Effect.promise(() =>
+          NodeFSP.readdir(external, { recursive: true }),
+        );
+        const pointer = yield* read(NodePath.join(workspace, ".t3/trace-pointers.json"));
+        const resolution = yield* service((traces) => traces.resolve(workspace));
+        const source = resolution.sources.find((source) => source.name === resolution.active)!;
+        const card = (yield* service((traces) => traces.list(workspace, source.sourceId)))
+          .items[0]!;
+        expect(
+          yield* Effect.flip(
+            service((traces) =>
+              traces.saveReview(workspace, {
+                ...payload,
+                sourceId: source.sourceId,
+                cardId: card.id,
+              }),
+            ),
+          ),
+        ).toMatchObject({ reason: "invalid_request" });
+        expect(yield* Effect.promise(() => NodeFSP.readdir(external, { recursive: true }))).toEqual(
+          snapshot,
+        );
+        expect(yield* read(NodePath.join(workspace, ".t3/trace-pointers.json"))).toBe(pointer);
+        expect(yield* read(NodePath.join(external, "curated/card.jsonl"))).toBe(
+          '{"trace_id":"protected"}\n',
+        );
+      }
+      vi.stubEnv("T3_FORK_TRACES_ALLOWED_ROOTS", "[]");
+      for (const root of [".", ".t3", ".t3/nested-dataset", ".t3/trace-review"]) {
+        const { workspace, payload, file, bytes } = yield* reviewFixture;
+        yield* Effect.promise(() =>
+          NodeFSP.mkdir(NodePath.resolve(workspace, root), { recursive: true }),
+        );
+        const pointer = NodePath.join(workspace, ".t3/trace-pointers.json");
+        yield* write(
+          pointer,
+          JSON.stringify({
+            version: 1,
+            active: "procurement",
+            datasets: {
+              procurement: { root: "./curated" },
+              inactive: { root },
+            },
+          }),
+        );
+        const snapshot = yield* Effect.promise(() =>
+          NodeFSP.readdir(workspace, { recursive: true }),
+        );
+        const pointerBytes = yield* read(pointer);
+        expect(
+          yield* Effect.flip(service((traces) => traces.saveReview(workspace, payload))),
+        ).toMatchObject({ reason: "invalid_request" });
+        expect(
+          yield* Effect.promise(() => NodeFSP.readdir(workspace, { recursive: true })),
+        ).toEqual(snapshot);
+        expect(yield* read(pointer)).toBe(pointerBytes);
+        expect(yield* read(file)).toBe(bytes);
+      }
+    }),
+  );
   it.effect(
     "keeps the independent write gate off by default and lets both kill switches dominate before I/O",
     () =>
@@ -302,13 +652,15 @@ describe("workspace review overlays", () => {
         expect(yield* read(pointer)).toBe(pointerBytes);
       }),
   );
-  it.effect("fails closed when a parent is swapped after opening the temporary handle", () =>
+  it.effect("pins source and ancestor directories through the closed-temp commit boundary", () =>
     Effect.gen(function* () {
+      const platform = yield* HostProcess.Platform;
       const { workspace, payload } = yield* reviewFixture;
       const outside = yield* fixture;
       vi.stubEnv("T3_FORK_TRACES_CARD_WRITE", "on");
       yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
       const open = NodeFS.promises.open;
+      let blocked = 0;
       using _restore = { [Symbol.dispose]: NodeModule.syncBuiltinESMExports };
       using _swap = vi
         .spyOn(NodeFS.promises, "open")
@@ -318,23 +670,99 @@ describe("workspace review overlays", () => {
             const close = handle.close.bind(handle);
             handle.close = async () => {
               await close();
-              const parent = NodePath.dirname(String(path));
-              await NodeFSP.rename(parent, parent + "-original");
-              await NodeFSP.symlink(outside, parent, "junction");
+              const source = NodePath.dirname(String(path));
+              for (const parent of [
+                source,
+                NodePath.dirname(source),
+                NodePath.join(workspace, ".t3"),
+                workspace,
+              ]) {
+                try {
+                  await NodeFSP.rename(parent, parent + "-original");
+                } catch (error) {
+                  if (platform !== "win32" || (error as NodeJS.ErrnoException).code !== "EPERM")
+                    throw error;
+                  blocked++;
+                  continue;
+                }
+                await NodeFSP.symlink(outside, parent, "junction");
+                break;
+              }
             };
           }
           return handle;
         });
       NodeModule.syncBuiltinESMExports();
-      expect(
-        yield* Effect.flip(service((traces) => traces.saveReview(workspace, payload))),
-      ).toMatchObject({ reason: "invalid_request" });
+      const result = yield* service((traces) => traces.saveReview(workspace, payload)).pipe(
+        Effect.result,
+      );
+      if (platform === "win32") {
+        expect(blocked).toBe(4);
+        expect(result).toMatchObject({
+          _tag: "Success",
+          success: { overlay: { status: "approved" } },
+        });
+      } else
+        expect(result).toMatchObject({ _tag: "Failure", failure: { reason: "invalid_request" } });
       expect(yield* Effect.promise(() => NodeFSP.readdir(outside))).toEqual([".t3", "curated"]);
     }),
   );
 });
 
 describe("working trace read boundary", () => {
+  it.effect(
+    "projects mixed timelines strictly before the cutoff in both list snippets and detail",
+    () =>
+      Effect.gen(function* () {
+        const workspace = yield* fixture;
+        const messages = [
+          { role: "system", timestamp: "2026-12-01T09:00:00Z", content: "Compare the quote" },
+          { role: "user", timestamp: "2026-12-01T10:00:00Z", content: "PRE-CUTOFF-EVIDENCE" },
+          {
+            role: "assistant",
+            timestamp: "2026-12-01T09:30:00Z",
+            content: "EARLY-ASSISTANT-OUTCOME",
+          },
+          { role: "assistant", timestamp: "2026-12-01T11:00:00Z", content: "POST-CUTOFF-SECRET" },
+          { role: "user", timestamp: "2026-12-01T11:01:00Z", content: "LATER-USER-OUTCOME" },
+          { role: "user", content: "UNVERIFIED-OUTCOME" },
+          { role: "system", timestamp: "invalid", content: "INVALID-TIME-OUTCOME" },
+        ];
+        const row = { as_of: "2026-12-01T10:00:00Z", messages, completion: "FINAL-OUTCOME" };
+        yield* write(NodePath.join(workspace, "curated/mixed.jsonl"), JSON.stringify(row) + "\n");
+        const sourceId = (yield* service((traces) => traces.resolve(workspace))).sources[0]!
+          .sourceId;
+        const page = yield* service((traces) => traces.list(workspace, sourceId));
+        const card = yield* service((traces) =>
+          traces.detail(workspace, sourceId, page.items[0]!.id),
+        );
+        expect(card.observations).toEqual(messages.slice(0, 2));
+        expect(page.items[0]!.snippet).toContain("PRE-CUTOFF-EVIDENCE");
+        expect(page.items[0]!.snippet).not.toMatch(/OUTCOME|SECRET/);
+        expect(card.summary.snippet).toBe(page.items[0]!.snippet);
+        expect(card.decision).toBeNull();
+        expect(card.outcome).toMatchObject({
+          messages: messages.slice(2),
+          completion: "FINAL-OUTCOME",
+        });
+        const withoutCutoff = traceDetail(
+          { messages, output: "UNCLASSIFIED-OUTCOME" },
+          "no-cutoff",
+          null,
+        );
+        expect(withoutCutoff.observations).toEqual(
+          messages.filter((message) => message.role !== "assistant"),
+        );
+        expect(withoutCutoff.outcome).toMatchObject({
+          messages: messages.filter((message) => message.role === "assistant"),
+          output: "UNCLASSIFIED-OUTCOME",
+        });
+        const invalidCutoff = traceDetail({ ...row, as_of: "invalid" }, "invalid-cutoff", null);
+        expect(invalidCutoff.observations).toEqual([]);
+        expect(invalidCutoff.summary.snippet).toBe("[]");
+        expect(invalidCutoff.outcome).toMatchObject({ messages });
+      }),
+  );
   it.effect(
     "resolves sources, pages duplicate IDs, and inspects procurement and SFT/DPO without writing",
     () =>

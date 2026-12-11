@@ -59,6 +59,7 @@ export default function LocalCardEditor({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const [staged, setStaged] = useState(false);
+  const [pendingStage, setPendingStage] = useState<string | null>(null);
   let editedDecision: Schema.Json | undefined;
   let valid = true;
   try {
@@ -128,12 +129,20 @@ export default function LocalCardEditor({
     else if (key === "r") void save("revise");
     else if (key === "x") void save("rejected");
   };
-  const stage = async () => {
-    if (!valid) return;
-    const prompt = `Revise card ${detail.summary.trace_id.replace(/[\x00-\x1f\x7f]/g, " ")}. Current decision: ${JSON.stringify(editedDecision ?? detail.decision).slice(0, 2500)}. Reviewer notes: ${notes.slice(0, 2500) || "None"}. Return an updated structured decision; preserve verbatim evidence and the pre-reply cutoff.`;
-    setRevisionPrompt(prompt);
+  const stagePrompt = async (prompt: string, mode: "check" | "append" | "replace") => {
+    setStaged(false);
     try {
-      useComposerDraftStore.getState().setPrompt(threadRef, prompt);
+      const store = useComposerDraftStore.getState();
+      const existing = store.getComposerDraft(threadRef)?.prompt ?? "";
+      if (mode === "check" && existing.trim()) {
+        setPendingStage(prompt);
+        return;
+      }
+      store.setPrompt(
+        threadRef,
+        mode === "append" && existing.trim() ? `${existing}\n\n${prompt}` : prompt,
+      );
+      setPendingStage(null);
       setStaged(true);
     } catch {
       try {
@@ -143,6 +152,12 @@ export default function LocalCardEditor({
         setError(true);
       }
     }
+  };
+  const stage = async () => {
+    if (!valid) return;
+    const prompt = `Revise card ${detail.summary.trace_id.replace(/[\x00-\x1f\x7f]/g, " ")}. Current decision: ${JSON.stringify(editedDecision ?? detail.decision).slice(0, 2500)}. Reviewer notes: ${notes.slice(0, 2500) || "None"}. Return an updated structured decision; preserve verbatim evidence and the pre-reply cutoff.`;
+    setRevisionPrompt(prompt);
+    await stagePrompt(prompt, "check");
   };
   return (
     <section
@@ -171,6 +186,7 @@ export default function LocalCardEditor({
             <summary className="cursor-pointer font-medium">
               <T>Reveal post-cutoff outcome</T>
             </summary>
+            <JsonView value={detail.outcome} />
             <JsonView value={detail.metadata} />
             <JsonView value={detail.provenance} />
           </details>
@@ -283,6 +299,32 @@ export default function LocalCardEditor({
           <Button size="xs" variant="outline" disabled={!valid} onClick={() => void stage()}>
             <T>Stage revision prompt</T>
           </Button>
+          {pendingStage && (
+            <div role="status" className="space-y-2 rounded-md border border-border p-2 text-xs">
+              <p>
+                <T>The composer has an unsent draft. Choose how to stage this prompt.</T>
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="xs"
+                  variant="outline"
+                  onClick={() => void stagePrompt(pendingStage, "append")}
+                >
+                  <T>Append to draft</T>
+                </Button>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  onClick={() => void stagePrompt(pendingStage, "replace")}
+                >
+                  <T>Replace draft</T>
+                </Button>
+                <Button size="xs" variant="ghost" onClick={() => setPendingStage(null)}>
+                  <T>Cancel</T>
+                </Button>
+              </div>
+            </div>
+          )}
           {staged && (
             <p role="status" className="text-xs text-muted-foreground">
               <T>Revision prompt staged. Review it before sending.</T>
