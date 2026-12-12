@@ -371,7 +371,15 @@ function TraceList({
                   </Badge>
                 ))}
             </div>
-            <p className="line-clamp-2 text-xs text-muted-foreground">{trace.snippet}</p>
+            <p className="line-clamp-2 text-xs text-muted-foreground">
+              {trace.answerOnly ? (
+                <T>Answer only. This record has no prompt.</T>
+              ) : !trace.snippet || trace.snippet === "null" || trace.snippet === "[]" ? (
+                <T>No preview available</T>
+              ) : (
+                trace.snippet
+              )}
+            </p>
             {trace.as_of && <p className="text-3xs text-muted-foreground">{trace.as_of}</p>}
           </button>
         );
@@ -537,6 +545,9 @@ function Working({ threadRef }: { threadRef: ScopedThreadRef }) {
   return (
     <>
       <div className="space-y-2 border-b border-border p-3">
+        <p className="text-xs text-muted-foreground">
+          <T>Local files in this workspace. Linked runs open separately in Prime.</T>
+        </p>
         <DatasetPicker
           resolution={resolution}
           selection={view.dataset}

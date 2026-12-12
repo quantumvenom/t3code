@@ -129,6 +129,7 @@ export const TraceSummary = Schema.Struct({
   conflict: Schema.NullOr(Schema.String),
   as_of: Schema.NullOr(Schema.String),
   snippet: Schema.String,
+  answerOnly: Schema.optionalKey(Schema.Literal(true)),
 });
 export type TraceSummary = typeof TraceSummary.Type;
 export const TracePage = Schema.Struct({

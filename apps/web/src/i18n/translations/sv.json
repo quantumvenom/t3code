@@ -23399,16 +23399,11 @@
   "87f5969b08c3c690": "Direkt tråd eller tur i denna konversation",
   "23e0bf9ccdb21980": ["Körning #", ["ordinal"]],
   "79b0864aa8274031": "Körning",
-  "cf4f0707125c2acb": "Spårningsinställningar",
-  "fbf5d7440d1aeff2": "Välj vad som ska visas i sidopanelen för den här tråden.",
-  "17b7b8647d3576fa": "Orkestrering",
-  "f4ae06150782a44e": "Trådens historik och delegerade uppgifter",
-  "160cfc9436e98369": "Arbetsdatauppsättningar",
-  "0539a0596776a818": "Granska kort och spara anteckningar lokalt.",
-  "b9c86745b9b6a670": "Granska kort i den här arbetsytan.",
-  "254f2380919967d5": "Prime Traces",
-  "e8e47aa47f3ed89f": "Inte konfigurerat",
-  "9146c0e9d7dfdf3b": "Visa godkända Prime Intellect-körningar i skrivskyddat läge.",
   "e657d516d1d6e44f": "Konfigurera Prime på servern med en skrivskyddad nyckel och godkända körnings-ID:n.",
-  "745075064356f238": "Öppna spårningar"
+  "9ce730a4378bc32c": "Öppna en tråd för att visa spårningar.",
+  "1d9ff1da876fdaaa": "Inget registrerat",
+  "7b3816efc6011c32": "Här visas bara godkända körningar. Lokala datamängder stannar i din arbetsyta.",
+  "e419cc86b09f9729": "Endast svar. Den här posten saknar en prompt.",
+  "0b470687ec9e5901": "Ingen förhandsvisning",
+  "2670c9762754eeed": "Lokala filer i den här arbetsytan. Länkade körningar öppnas separat i Prime."
 }

@@ -23665,16 +23665,11 @@
   "87f5969b08c3c690": "Fil ou tour direct dans cette conversation",
   "23e0bf9ccdb21980": ["Exécution #", ["ordinal"]],
   "79b0864aa8274031": "Exécution",
-  "cf4f0707125c2acb": "Paramètres des traces",
-  "fbf5d7440d1aeff2": "Choisissez le contenu du panneau latéral pour ce fil.",
-  "17b7b8647d3576fa": "Orchestration",
-  "f4ae06150782a44e": "Historique du fil et des tâches déléguées",
-  "160cfc9436e98369": "Jeux de données de travail",
-  "0539a0596776a818": "Vérifiez les fiches et enregistrez vos notes en local.",
-  "b9c86745b9b6a670": "Vérifiez les fiches de cet espace de travail.",
-  "254f2380919967d5": "Prime Traces",
-  "e8e47aa47f3ed89f": "Non configuré",
-  "9146c0e9d7dfdf3b": "Consultez les exécutions Prime Intellect autorisées en lecture seule.",
   "e657d516d1d6e44f": "Configurez Prime sur le serveur avec une clé en lecture seule et les identifiants des exécutions autorisées.",
-  "745075064356f238": "Ouvrir les traces"
+  "9ce730a4378bc32c": "Ouvrez un fil pour afficher les traces.",
+  "1d9ff1da876fdaaa": "Aucune donnée enregistrée",
+  "7b3816efc6011c32": "Seules les exécutions autorisées apparaissent ici. Les jeux de données locaux restent dans votre espace de travail.",
+  "e419cc86b09f9729": "Réponse seule. Cette entrée ne contient aucune demande.",
+  "0b470687ec9e5901": "Aucun aperçu disponible",
+  "2670c9762754eeed": "Fichiers locaux de cet espace de travail. Les exécutions liées s’ouvrent séparément dans Prime."
 }

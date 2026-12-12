@@ -20,6 +20,12 @@ const focusEditor = (node: HTMLElement | null) => {
 };
 
 function JsonView({ value }: { value: unknown }) {
+  if (value == null || (Array.isArray(value) && !value.length))
+    return (
+      <p className="text-xs text-muted-foreground">
+        <T>None recorded</T>
+      </p>
+    );
   return (
     <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/40 p-2 font-mono text-xs">
       {typeof value === "string" ? value : JSON.stringify(value, null, 2)}

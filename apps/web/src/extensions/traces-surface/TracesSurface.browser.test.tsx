@@ -163,7 +163,11 @@ vi.mock("./workingTraces", async () => {
   );
   const list = Atom.make(
     AsyncResult.success({
-      items: [summary, { ...summary, id: "row-2", trace_id: "quote-2" }],
+      items: [
+        summary,
+        { ...summary, id: "row-2", trace_id: "quote-2" },
+        { ...summary, id: "answer", trace_id: "training-1", snippet: "", answerOnly: true },
+      ],
       nextCursor: null,
       diagnostic: null,
     }),
@@ -394,6 +398,7 @@ it("keeps native discovery independent of working pointers and opens a read-only
   await expect.element(screen.getByText("No orchestration records yet.")).toBeVisible();
   expect(state.workingReads).toBe(0);
   await screen.getByRole("tab", { name: "Working & Prime Traces" }).click();
+  await expect.element(screen.getByText("Answer only. This record has no prompt.")).toBeVisible();
   await screen.getByRole("button", { name: /quote-1/ }).click();
   await expect.element(screen.getByText("Confirm lead time?")).toBeVisible();
   await expect.element(screen.getByText("Read-only mode. Card writes are disabled.")).toBeVisible();
@@ -452,7 +457,7 @@ it("reviews cards blind, stages a draft, navigates with scoped shortcuts and rel
   expect(state.writes).toHaveLength(0);
   screen.getByRole("region", { name: "Local card editor" }).element().focus();
   await userEvent.keyboard("a");
-  await expect.element(screen.getByText("1 / 2 reviewed on this page")).toBeVisible();
+  await expect.element(screen.getByText("1 / 3 reviewed on this page")).toBeVisible();
   await expect
     .element(screen.getByRole("button", { name: /quote-1/ }).getByText("Approved"))
     .toBeVisible();

@@ -23258,16 +23258,11 @@
   "87f5969b08c3c690": "Direct thread or turn in this conversation",
   "23e0bf9ccdb21980": ["Run #", ["ordinal"]],
   "79b0864aa8274031": "Run",
-  "cf4f0707125c2acb": "Traces settings",
-  "fbf5d7440d1aeff2": "Choose what to show in the side panel for this thread.",
-  "17b7b8647d3576fa": "Orchestration",
-  "f4ae06150782a44e": "Native thread and delegated task history",
-  "160cfc9436e98369": "Working datasets",
-  "0539a0596776a818": "Review cards and save notes locally.",
-  "b9c86745b9b6a670": "Review cards in this workspace.",
-  "254f2380919967d5": "Prime Traces",
-  "e8e47aa47f3ed89f": "Not configured",
-  "9146c0e9d7dfdf3b": "View approved Prime Intellect runs in read-only mode.",
   "e657d516d1d6e44f": "Configure Prime on the server with a read-only key and approved run IDs.",
-  "745075064356f238": "Open traces"
+  "9ce730a4378bc32c": "Open a thread to display traces.",
+  "1d9ff1da876fdaaa": "None recorded",
+  "7b3816efc6011c32": "Only approved runs appear here. Local datasets stay in your workspace.",
+  "e419cc86b09f9729": "Answer only. This record has no prompt.",
+  "0b470687ec9e5901": "No preview available",
+  "2670c9762754eeed": "Local files in this workspace. Linked runs open separately in Prime."
 }

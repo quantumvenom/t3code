@@ -8,7 +8,7 @@ type TraceView = {
   readonly dataset: string | null;
 };
 
-// Keep the choice through the handoff from the dialog to the lazy panel, never across workspaces.
+// Remember the source when reopening the panel, never across workspaces.
 const views = Atom.family((_key: string) =>
   Atom.make<TraceView>({ source: "native", dataset: null }).pipe(Atom.setIdleTTL(300_000)),
 );

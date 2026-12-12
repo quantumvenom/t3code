@@ -745,6 +745,13 @@ describe("working trace read boundary", () => {
           messages: messages.slice(2),
           completion: "FINAL-OUTCOME",
         });
+        const answerOnly = traceDetail({ id: "training-1", answer: "HELD-BACK" }, "answer", null);
+        expect(answerOnly.summary).toMatchObject({ answerOnly: true, snippet: "" });
+        expect(JSON.stringify(answerOnly.summary)).not.toContain("HELD-BACK");
+        expect(answerOnly.outcome).toMatchObject({ answer: "HELD-BACK" });
+        expect(
+          traceDetail({ prompt: "Review this", answer: "HELD-BACK" }, "both", null).summary,
+        ).toMatchObject({ snippet: "Review this" });
         const withoutCutoff = traceDetail(
           { messages, output: "UNCLASSIFIED-OUTCOME" },
           "no-cutoff",

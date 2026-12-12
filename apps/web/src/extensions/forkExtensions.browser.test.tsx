@@ -3,7 +3,7 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { PROCUREMENT_ORCHESTRATOR } from "@t3tools/shared/extensions/prompt-modifiers/presetSchema";
 import { applyPreset } from "@t3tools/shared/extensions/prompt-modifiers/applyPreset";
 import { expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { page } from "vite-plus/test/browser";
 import { render } from "../../test/render";
 import { SidebarProvider, SidebarMenu } from "../components/ui/sidebar";
 import { useRightPanelStore, migratePersistedRightPanelState } from "../rightPanelStore";
@@ -109,20 +109,13 @@ it("honors startup build flags in the footer, launchers, persisted tabs and nati
   if (tracesSurfaceEnabled) {
     const trigger = screen.getByRole("button", { name: /^Traces/ });
     await trigger.click();
-    const dialog = page.getByRole("dialog", { name: "Traces settings" });
-    await expect.element(dialog).toBeVisible();
-    await dialog.getByRole("radio", { name: /Prime Traces/ }).click();
-    await expect.element(dialog.getByText(/Configure Prime/)).toBeVisible();
-    await userEvent.keyboard("{Escape}");
-    await expect.element(dialog).not.toBeInTheDocument();
-    expect(useRightPanelStore.getState().byThreadKey).toEqual({});
-    await trigger.click();
-    await expect.element(dialog.getByRole("radio", { name: /Orchestration/ })).toBeChecked();
-    await dialog.getByRole("radio", { name: /Prime Traces/ }).click();
-    await dialog.getByRole("button", { name: "Open traces" }).click();
-    await expect.element(dialog).not.toBeInTheDocument();
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+    expect(useRightPanelStore.getState().byThreadKey[scopedThreadKey(target)]).toMatchObject({
+      isOpen: true,
+      activeSurfaceId: "traces",
+    });
     await screen.rerender(<TracesSurface threadRef={target} />);
-    await expect.element(screen.getByText(/Configure Prime/)).toBeVisible();
+    await expect.element(screen.getByRole("tab", { name: "Working & Prime Traces" })).toBeVisible();
     await screen.rerender(
       <TracesSurface threadRef={{ ...target, threadId: ThreadId.make("unrelated") }} />,
     );

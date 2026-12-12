@@ -164,7 +164,12 @@ export function traceDetail(value: Schema.Json, id: string, provenance: Schema.J
             .slice(0, 256) || null
         : null),
     as_of: label(cutoffValue ?? row.created_at),
-    snippet: (typeof source === "string" ? source : JSON.stringify(source)).slice(0, 240),
+    // Some training folders also contain answer keys. Never use the answer as preview text.
+    ...(source === null && Object.hasOwn(row, "answer") ? { answerOnly: true } : {}),
+    snippet:
+      source === null
+        ? ""
+        : (typeof source === "string" ? source : JSON.stringify(source)).slice(0, 240),
   };
   return {
     overlay: null,

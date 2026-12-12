@@ -25208,16 +25208,11 @@
   "87f5969b08c3c690": "Bezpośredni wątek lub tura w tej rozmowie",
   "23e0bf9ccdb21980": ["Uruchomienie #", ["ordinal"]],
   "79b0864aa8274031": "Uruchomienie",
-  "cf4f0707125c2acb": "Ustawienia śladów",
-  "fbf5d7440d1aeff2": "Wybierz, co wyświetlać w panelu bocznym tego wątku.",
-  "17b7b8647d3576fa": "Orkiestracja",
-  "f4ae06150782a44e": "Historia wątku i delegowanych zadań",
-  "160cfc9436e98369": "Robocze zbiory danych",
-  "0539a0596776a818": "Przeglądaj karty i zapisuj notatki lokalnie.",
-  "b9c86745b9b6a670": "Przeglądaj karty w tym obszarze roboczym.",
-  "254f2380919967d5": "Prime Traces",
-  "e8e47aa47f3ed89f": "Nie skonfigurowano",
-  "9146c0e9d7dfdf3b": "Wyświetl zatwierdzone uruchomienia Prime Intellect w trybie tylko do odczytu.",
   "e657d516d1d6e44f": "Skonfiguruj Prime na serwerze, używając klucza tylko do odczytu i identyfikatorów zatwierdzonych uruchomień.",
-  "745075064356f238": "Otwórz ślady"
+  "9ce730a4378bc32c": "Otwórz wątek, aby wyświetlić ślady.",
+  "1d9ff1da876fdaaa": "Brak zapisanych danych",
+  "7b3816efc6011c32": "Widać tu tylko zatwierdzone uruchomienia. Lokalne zbiory danych pozostają w obszarze roboczym.",
+  "e419cc86b09f9729": "Tylko odpowiedź. Ten wpis nie zawiera polecenia.",
+  "0b470687ec9e5901": "Podgląd niedostępny",
+  "2670c9762754eeed": "Lokalne pliki w tym obszarze roboczym. Powiązane uruchomienia otwierają się osobno w Prime."
 }
