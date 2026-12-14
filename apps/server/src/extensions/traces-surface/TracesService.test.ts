@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - real temporary filesystem fixtures and boundary transport fakes.
+// oxlint-disable effecttsgo/node-builtin-import -- real temporary filesystem fixtures and boundary transport fakes.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
@@ -69,16 +69,15 @@ describe("workspace review overlays", () => {
         const directory = NodePath.join(workspace, ".t3/trace-review", payload.sourceId);
         let revision: string | null = null;
         for (const phase of ["create", "update"]) {
-          const results = yield* Effect.promise(async () => {
-            let contentions = 0;
-            const children: NodeChildProcess.ChildProcess[] = [];
-            const launches = ["revise", "rejected"].map((status) => {
-              const child = NodeChildProcess.spawn(
-                process.execPath,
-                [
-                  "--input-type=module",
-                  "--eval",
-                  `
+          let contentions = 0;
+          const children: NodeChildProcess.ChildProcess[] = [];
+          const launches = ["revise", "rejected"].map((status) => {
+            const child = NodeChildProcess.spawn(
+              process.execPath,
+              [
+                "--input-type=module",
+                "--eval",
+                `
               import fs from 'node:fs';
               import { syncBuiltinESMExports } from 'node:module';
               import { saveReview } from ${JSON.stringify(writer)};
@@ -106,71 +105,78 @@ describe("workspace review overlays", () => {
               });
               process.send({kind:'ready'});
             `,
-                ],
-                {
-                  env: {
-                    ...process.env,
-                    T3_FORK_EXTENSIONS: "on",
-                    T3_FORK_TRACES_ENABLED: "on",
-                    T3_FORK_TRACES_CARD_WRITE: "on",
-                  },
-                  stdio: ["ignore", "ignore", "pipe", "ipc"],
+              ],
+              {
+                env: {
+                  ...process.env,
+                  T3_FORK_EXTENSIONS: "on",
+                  T3_FORK_TRACES_ENABLED: "on",
+                  T3_FORK_TRACES_CARD_WRITE: "on",
                 },
-              );
-              children.push(child);
-              let ready!: () => void;
-              const started = new Promise<void>((resolve) => {
-                ready = resolve;
-              });
-              let result:
-                | {
-                    kind: string;
-                    value?: { reviewRevision: string; overlay: unknown };
-                    revision?: string;
-                    overlay?: unknown;
-                  }
-                | undefined;
-              let stderr = "";
-              child.stderr!.on("data", (data: Buffer) => {
-                stderr += data.toString();
-              });
-              child.on("message", (message: typeof result) => {
-                if (message?.kind === "ready") ready();
-                else if (message?.kind === "contended") {
-                  contentions++;
-                  for (const process of children) process.send("release");
-                } else result = message;
-              });
-              const completed = new Promise<NonNullable<typeof result>>((resolve, reject) => {
-                child.once("error", reject);
-                child.once("close", (code) => {
-                  ready();
-                  if (code === 0 && result) resolve(result);
-                  else reject(new Error(`Overlay subprocess failed (${code}): ${stderr}`));
-                });
-              });
-              return { child, started, completed, status };
+                stdio: ["ignore", "ignore", "pipe", "ipc"],
+              },
+            );
+            children.push(child);
+            let ready!: () => void;
+            const started = new Promise<void>((resolve) => {
+              ready = resolve;
             });
-            try {
-              await Promise.all(launches.map((launch) => launch.started));
-              for (const launch of launches)
-                launch.child.send({
-                  workspace,
-                  protectedRoots: [NodePath.join(workspace, "curated")],
-                  payload: {
-                    ...payload,
-                    status: launch.status,
-                    notes: phase + launch.status,
-                    expectedRevision: revision,
-                  },
-                });
-              const values = await Promise.all(launches.map((launch) => launch.completed));
-              expect(contentions).toBeGreaterThan(0);
-              return values;
-            } finally {
-              for (const child of children) if (child.exitCode === null) child.kill();
-            }
+            let result:
+              | {
+                  kind: string;
+                  value?: { reviewRevision: string; overlay: unknown };
+                  revision?: string;
+                  overlay?: unknown;
+                }
+              | undefined;
+            let stderr = "";
+            child.stderr!.on("data", (data: Buffer) => {
+              stderr += data.toString();
+            });
+            child.on("message", (message: typeof result) => {
+              if (message?.kind === "ready") ready();
+              else if (message?.kind === "contended") {
+                contentions++;
+                for (const process of children) process.send("release");
+              } else result = message;
+            });
+            const completed = new Promise<NonNullable<typeof result>>((resolve, reject) => {
+              child.once("error", reject);
+              child.once("close", (code) => {
+                ready();
+                if (code === 0 && result) resolve(result);
+                else reject(new Error(`Overlay subprocess failed (${code}): ${stderr}`));
+              });
+            });
+            return { child, started, completed, status };
           });
+          let results;
+          try {
+            yield* Effect.forEach(launches, (launch) => Effect.promise(() => launch.started), {
+              concurrency: 2,
+              discard: true,
+            });
+            for (const launch of launches)
+              launch.child.send({
+                workspace,
+                protectedRoots: [NodePath.join(workspace, "curated")],
+                payload: {
+                  ...payload,
+                  status: launch.status,
+                  notes: phase + launch.status,
+                  expectedRevision: revision,
+                },
+              });
+            results = yield* Effect.forEach(
+              launches,
+              (launch) => Effect.promise(() => launch.completed),
+              { concurrency: 2 },
+            );
+            expect(contentions).toBeGreaterThan(0);
+          } finally {
+            for (const child of children) if (child.exitCode === null) child.kill();
+          }
+
           expect(results.map((result) => result.kind).sort()).toEqual([
             "TraceReviewConflict",
             "saved",
@@ -275,7 +281,7 @@ describe("workspace review overlays", () => {
       );
       yield* write(lock, "Uncertain owner");
       yield* Effect.promise(() => NodeFSP.utimes(lock, 0, 0));
-      // @effect-diagnostics-next-line abortControllerInEffect:off -- cancels actual filesystem lock contention to prove the old lock remains untouched.
+      // oxlint-disable-next-line effecttsgo/abort-controller-in-effect -- cancels actual filesystem lock contention to prove the old lock remains untouched.
       const controller = new AbortController();
       const open = NodeFS.promises.open;
       using _restore = { [Symbol.dispose]: NodeModule.syncBuiltinESMExports };
@@ -1372,12 +1378,32 @@ it.effect(
         JSON.stringify({ version: 1, active: "data", datasets: { data: { root: dataset } } }),
       );
       vi.stubEnv("T3_FORK_TRACES_ALLOWED_ROOTS", JSON.stringify([anchor]));
+      const platform = yield* HostProcess.Platform;
+      // Windows can briefly hold a directory handle after inventory. Retry only the
+      // fixture rename, never the operation whose authorization we are testing.
+      const moveDirectory = async (from: string, to: string) => {
+        for (let attempt = 0; ; attempt++) {
+          try {
+            return await NodeFSP.rename(from, to);
+          } catch (cause) {
+            if (
+              platform !== "win32" ||
+              attempt >= 5 ||
+              !(cause instanceof Error) ||
+              !("code" in cause) ||
+              (cause.code !== "EPERM" && cause.code !== "EBUSY")
+            )
+              throw cause;
+          }
+        }
+      };
       let swaps = 0;
       const replaceAnchor = async () => {
-        const old = anchor + "-old-" + swaps++;
-        await NodeFSP.rename(anchor, old);
+        const old = anchor + "-old-" + swaps;
+        await moveDirectory(anchor, old);
         await NodeFSP.mkdir(anchor);
-        await NodeFSP.rename(NodePath.join(old, "dataset"), dataset);
+        await moveDirectory(NodePath.join(old, "dataset"), dataset);
+        swaps++;
       };
       yield* service((traces) =>
         Effect.gen(function* () {
@@ -1386,13 +1412,14 @@ it.effect(
           const open = NodeFS.promises.open;
           using _restoreExports = { [Symbol.dispose]: NodeModule.syncBuiltinESMExports };
           using _open = vi.spyOn(NodeFS.promises, "open").mockImplementation(async (...args) => {
-            if (String(args[0]).endsWith("train.jsonl")) await replaceAnchor();
+            if (String(args[0]) === NodePath.join(dataset, "train.jsonl")) await replaceAnchor();
             return open(...args);
           });
           NodeModule.syncBuiltinESMExports();
           expect(
             yield* Effect.flip(traces.detail(workspace, source, page.items[0]!.id)),
           ).toMatchObject({ reason: "invalid_request" });
+          expect(swaps).toBe(1);
         }),
       );
       yield* service((traces) =>
@@ -1403,13 +1430,14 @@ it.effect(
           using _directory = vi
             .spyOn(NodeFS.promises, "opendir")
             .mockImplementation(async (...args) => {
-              await replaceAnchor();
+              if (String(args[0]) === dataset) await replaceAnchor();
               return opendir(...args);
             });
           NodeModule.syncBuiltinESMExports();
           expect(yield* Effect.flip(traces.list(workspace, source))).toMatchObject({
             reason: "invalid_request",
           });
+          expect(swaps).toBe(2);
         }),
       );
     }),

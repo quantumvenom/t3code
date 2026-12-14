@@ -1,4 +1,4 @@
-// @effect-diagnostics globalFetch:off - optional HTTP transport boundary, with redirects refused and byte budgets.
+// oxlint-disable effecttsgo/global-fetch -- optional HTTP transport boundary, with redirects refused and byte budgets.
 import { type PrimeRunsPage, type PrimeTracesPage } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

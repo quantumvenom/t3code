@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - temporary filesystem fixtures at the in-process HTTP boundary.
+// oxlint-disable effecttsgo/node-builtin-import -- temporary filesystem fixtures at the in-process HTTP boundary.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
@@ -7,6 +7,8 @@ import { it } from "@effect/vitest";
 import { expect, vi } from "vite-plus/test";
 import {
   AuthSessionId,
+  CommandId,
+  ProviderInstanceId,
   type AuthEnvironmentScope,
   EnvironmentAuthenticatedAuth,
   EnvironmentAuthenticatedPrincipal,
@@ -19,14 +21,18 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
+
 import * as Schema from "effect/Schema";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpServer from "effect/http/HttpServer";
-import { liveThreadShell } from "../../mcp/McpToolAccess.testkit.ts";
-import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
+import * as Harness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
+import * as Sqlite from "../../persistence/Sqlite.ts";
+import { addProject } from "../projects.testkit.ts";
+
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as TracesHttp from "./http.ts";
 
@@ -62,10 +68,8 @@ it.effect(
         JSON.stringify({ version: 1, active: "data", datasets: { data: { root: path } } });
       yield* Effect.promise(() => NodeFSP.writeFile(pointer, registry("./data")));
       const threadId = ThreadId.make("known");
-      let workspace = root;
-      let projectExists = true;
       let scopes = new Set<AuthEnvironmentScope>(["filesystem:read", "orchestration:read"]);
-      const shell = liveThreadShell(threadId);
+
       const otherWorkspace = yield* Effect.acquireRelease(
         Effect.promise(() => NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "traces-http-other-"))),
         (path) => Effect.promise(() => NodeFSP.rm(path, { recursive: true, force: true })),
@@ -82,45 +86,40 @@ it.effect(
           '{"trace_id":"other-workspace"}\n',
         );
       });
-      const otherShell = {
-        ...liveThreadShell(ThreadId.make("other")),
-        projectId: ProjectId.make("other-project"),
-      };
+      const services = Layer.merge(
+        Harness.layerWithRegistry({ name: "extension-http" }, Registry.layerFromAdapters([]), {
+          runEffectWorker: false,
+        }),
+        ProjectStore.layer.pipe(Layer.provide(Sqlite.layerMemory)),
+      );
+      const context = yield* Layer.build(services);
+      const orchestrator = yield* Effect.provide(Orchestrator.OrchestratorV2, context);
+      for (const [index, id, workspace] of [
+        [1, "known", root],
+        [2, "other", otherWorkspace],
+        [3, "missing-root", NodePath.join(root, "missing")],
+        [4, "missing-project", null],
+      ] as const) {
+        const projectId = ProjectId.make("project-" + id);
+        if (workspace) yield* addProject(projectId, workspace, index).pipe(Effect.provide(context));
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create-" + id),
+          threadId: ThreadId.make(id),
+          projectId,
+          title: id,
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+      }
       const routes = HttpApiBuilder.layer(TracesTestApi).pipe(
         Layer.provide(TracesHttp.layer),
-        Layer.provide(
-          Layer.mock(ThreadManagement.ThreadManagementService)({
-            getThreadShell: (id) =>
-              Effect.succeed(id === threadId ? shell : id === otherShell.id ? otherShell : null),
-          }),
-        ),
-        Layer.provide(
-          Layer.mock(ProjectStore.ProjectStoreV2)({
-            get: (id) =>
-              Effect.succeed(
-                projectExists
-                  ? Option.some({
-                      projectId: shell.projectId,
-                      title: "Fixture",
-                      hasCustomTitle: false,
-                      workspaceRoot: id === otherShell.projectId ? otherWorkspace : workspace,
-                      defaultModelSelection: null,
-                      defaultThreadEnvMode: null,
-                      autoPull: false,
-                      faviconPath: null,
-                      projectIcon: null,
-                      scripts: [],
-                      trackedFolders: [],
-                      pinnedAt: null,
-                      archivedAt: null,
-                      createdAt: "2026-12-01T00:00:00Z",
-                      updatedAt: "2026-12-01T00:00:00Z",
-                      deletedAt: null,
-                    })
-                  : Option.none(),
-              ),
-          }),
-        ),
+        Layer.provide(Layer.succeedContext(context)),
         Layer.provide(
           Layer.succeed(EnvironmentAuthenticatedAuth, (effect) =>
             Effect.suspend(() =>
@@ -159,8 +158,12 @@ it.effect(
       expect((yield* captain('{"action":"list"}')).status).toBe(403);
       scopes.add("terminal:operate");
       expect((yield* captain('{"action":"cancel","id":"../board"}')).status).toBe(400);
-      vi.stubEnv("T3_FORK_CAPTAINS_ENABLED", "off");
-      expect((yield* captain('{"action":"list"}')).status).toBe(503);
+      for (const flag of ["T3_FORK_EXTENSIONS", "T3_FORK_CAPTAINS_ENABLED"]) {
+        vi.stubEnv(flag, "off");
+        expect((yield* captain('{"action":"list"}')).status).toBe(503);
+        expect(yield* json(yield* call("gates"))).toMatchObject({ captainsEnabled: false });
+        vi.stubEnv(flag, "on");
+      }
       scopes = new Set(["filesystem:read", "orchestration:read"]);
       expect(yield* json(yield* call("capabilities"))).toMatchObject({
         cardWrite: false,
@@ -289,12 +292,9 @@ it.effect(
       for (const id of ["missing", "../../outside"]) {
         expect((yield* call("resolve", "POST", JSON.stringify({ threadId: id }))).status).toBe(503);
       }
-      workspace = NodePath.join(root, "missing");
-      expect((yield* call("resolve", "POST", '{"threadId":"known"}')).status).toBe(503);
-      workspace = root;
-      projectExists = false;
-      expect((yield* call("resolve", "POST", '{"threadId":"known"}')).status).toBe(503);
-      projectExists = true;
+      for (const id of ["missing-root", "missing-project"]) {
+        expect((yield* call("resolve", "POST", JSON.stringify({ threadId: id }))).status).toBe(503);
+      }
       for (const allowed of [
         [],
         ["filesystem:read"],

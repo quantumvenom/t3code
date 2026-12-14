@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - workspace-owned atomic overlay storage with pinned filesystem identities.
+// oxlint-disable effecttsgo/node-builtin-import -- workspace-owned atomic overlay storage with pinned filesystem identities.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";

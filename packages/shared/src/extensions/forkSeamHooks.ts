@@ -160,9 +160,9 @@ export const forkSeamHooks: Readonly<Record<string, ReadonlyArray<ForkSeamHook>>
     {
       file: "apps/web/src/components/RightPanelTabs.tsx",
       before:
-        'import { surfaceShortcutKey } from "~/lib/surfaceShortcutKey";\nimport { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";',
+        'import { textDirection } from "~/textDirection";\nimport { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";',
       after:
-        'import { surfaceShortcutKey } from "~/lib/surfaceShortcutKey";\nimport { tracesLauncherActions } from "~/extensions/traces-surface";\nimport { TracesIcon } from "~/extensions/traces-surface/TracesIcon";\nimport { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";',
+        'import { textDirection } from "~/textDirection";\nimport { tracesLauncherActions } from "~/extensions/traces-surface";\nimport { TracesIcon } from "~/extensions/traces-surface/TracesIcon";\nimport { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";',
       count: 1,
     },
     {
@@ -532,21 +532,6 @@ export const forkSeamHooks: Readonly<Record<string, ReadonlyArray<ForkSeamHook>>
         "      );\n      const deliverySession = carriesPendingContext\n        ? makeDeliverySession(session, startWithHandoffs)\n        : session;\n      return runExecution.startRootRun({",
       after:
         "      );\n      const deliverySession =\n        carriesPendingContext || providerMessage.context?.forkRunPreset !== undefined\n          ? makeDeliverySession(session, startWithHandoffs)\n          : session;\n      return runExecution.startRootRun({",
-      count: 1,
-    },
-  ],
-  "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts": [
-    {
-      file: "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-      before: 'import * as NodeCrypto from "@effect/platform-node/NodeCrypto";',
-      after:
-        'import { worktreeFixturePaths } from "../extensions/prompt-modifiers/worktreeFixturePaths.testkit.ts";\nimport * as NodeCrypto from "@effect/platform-node/NodeCrypto";',
-      count: 1,
-    },
-    {
-      file: "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-      before: "  Layer.mergeAll(\n    Path.layer,\n    NodeCrypto.layer,",
-      after: "  Layer.mergeAll(\n    worktreeFixturePaths(worktreesDir),\n    NodeCrypto.layer,",
       count: 1,
     },
   ],

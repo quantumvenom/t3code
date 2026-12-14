@@ -141,9 +141,8 @@ export function ProfileEditor({
       setProfile((previous) => ({ ...previous, avatar }));
     } catch {
       setBadPhoto(true);
-    } finally {
-      setDecoding(false);
     }
+    setDecoding(false);
   }
   const skills = board.availableSkills[profile.role];
   return (

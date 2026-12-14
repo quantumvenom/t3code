@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - local WSL process boundary with a fixed executable and bounded stdio.
+// oxlint-disable effecttsgo/node-builtin-import -- local WSL process boundary with a fixed executable and bounded stdio.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeOS from "node:os";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -8,6 +8,10 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+
+class BridgeError extends Schema.TaggedError<BridgeError>()("BridgeError", {
+  cause: Schema.Defect(),
+}) {}
 
 export class CaptainsService extends Context.Service<
   CaptainsService,
@@ -50,7 +54,15 @@ export const layer = Layer.succeed(CaptainsService, {
         });
         return decode(output);
       },
-      catch: () => new CaptainsUnavailable({}),
-    });
+      catch: (cause) => new BridgeError({ cause }),
+    }).pipe(
+      Effect.tapError((error) =>
+        Effect.logDebug(
+          "Captains bridge unavailable",
+          error.cause instanceof Error ? error.cause.name : error._tag,
+        ),
+      ),
+      Effect.mapError(() => new CaptainsUnavailable({})),
+    );
   }),
 });

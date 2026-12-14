@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - bounded handle-based reads and canonical filesystem identity checks.
+// oxlint-disable effecttsgo/node-builtin-import -- bounded handle-based reads and canonical filesystem identity checks.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

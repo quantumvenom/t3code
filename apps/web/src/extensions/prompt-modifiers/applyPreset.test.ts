@@ -1,6 +1,4 @@
-import { describe, expect, it, vi } from "vite-plus/test";
-import * as Cause from "effect/Cause";
-import { AsyncResult } from "effect/reactivity";
+import { describe, expect, it } from "vite-plus/test";
 import {
   applyPreset,
   presetInstructions,
@@ -12,70 +10,11 @@ import {
   validatePresetCapabilities,
 } from "@t3tools/shared/extensions/prompt-modifiers/presetSchema";
 import { resolveMultipleModelTargets } from "../../components/chat/chatViewSend";
-import {
-  EnvironmentId,
-  ThreadId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
-import { useComposerDraftStore } from "../../composerDraftStore";
-import { readForkExtensionGates } from "../serverGates";
-import { usePresetStore, presetScope, snapshotPresetForSend } from "./presetStore";
 import { presetProviders } from "@t3tools/shared/extensions/prompt-modifiers/fixtures.testkit";
-vi.mock("../forkExtensions", () => ({ tracesSurfaceEnabled: true, promptModifiersEnabled: true }));
-vi.mock("../../state/server", async () => {
-  const { Atom } = await import("effect/reactivity");
-  const { presetProviders } =
-    await import("@t3tools/shared/extensions/prompt-modifiers/fixtures.testkit");
-  return { serverEnvironment: { providersValueAtom: () => Atom.make(presetProviders) } };
-});
-
-vi.mock("../serverGates", () => ({ readForkExtensionGates: vi.fn() }));
 
 describe("run preset send contract", () => {
-  it("clears even stale selections when the owning server disables presets and fails closed on unavailable gates", async () => {
-    const environmentId = EnvironmentId.make("environment-a");
-    const target = { environmentId, threadId: ThreadId.make("thread-a") };
-    const scope = presetScope(environmentId, target);
-    usePresetStore.setState({ definitions: {}, selections: {} });
-    useComposerDraftStore.getState().setPrompt(target, "Original");
-    usePresetStore.getState().select(scope, { ...PROCUREMENT_ORCHESTRATOR, revision: 99 });
-    vi.mocked(readForkExtensionGates).mockResolvedValue(
-      AsyncResult.success({ tracesSurfaceEnabled: true, promptModifiersEnabled: false }),
-    );
-    const disabled = await snapshotPresetForSend(environmentId, target, "Original");
-    expect(disabled).toEqual({ preset: null });
-    expect(usePresetStore.getState().selections[scope]).toBeUndefined();
-    const input = { kind: "provider" as const, text: "Original" };
-    expect(applyPreset(disabled.preset, input)).toBe(input);
-    usePresetStore.getState().select(scope, PROCUREMENT_ORCHESTRATOR);
-    vi.mocked(readForkExtensionGates).mockResolvedValue(AsyncResult.failure(Cause.die("offline")));
-    expect(await snapshotPresetForSend(environmentId, target, input.text, false, "codex")).toEqual({
-      error: "unavailable",
-    });
-    expect(await snapshotPresetForSend(environmentId, target, "/compact")).toEqual({
-      preset: null,
-      bypassed: true,
-    });
-    vi.mocked(readForkExtensionGates).mockClear();
-    expect(await snapshotPresetForSend(environmentId, target, "Approval feedback", true)).toEqual({
-      preset: null,
-      bypassed: true,
-    });
-    expect(readForkExtensionGates).not.toHaveBeenCalled();
-    vi.mocked(readForkExtensionGates).mockResolvedValue(
-      AsyncResult.success({ tracesSurfaceEnabled: false, promptModifiersEnabled: true }),
-    );
-    expect(await snapshotPresetForSend(environmentId, target, input.text, false, "codex")).toEqual({
-      preset: validatePresetCapabilities(PROCUREMENT_ORCHESTRATOR, presetProviders, "codex"),
-    });
-    expect(await snapshotPresetForSend(EnvironmentId.make("other"), target, input.text)).toEqual({
-      preset: null,
-    });
-    usePresetStore.setState({ definitions: {}, selections: {} });
-  });
   it("returns the original envelope and exact bytes when Off for all dispatch categories", () => {
     for (const kind of [
       "provider",

@@ -331,7 +331,7 @@ export default function Captains({
                 <Button
                   disabled={!enabled || !draft.trim()}
                   onClick={() => {
-                    requestId.current ??= randomUUID();
+                    if (requestId.current === null) requestId.current = randomUUID();
                     void submit({
                       action: "start",
                       role,

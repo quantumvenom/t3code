@@ -31,6 +31,7 @@ const enabled = Effect.suspend(() =>
     : Effect.fail(new TracesUnavailable({ reason: "disabled" })),
 );
 const authorize = requireEnvironmentScope(AuthFilesystemReadScope).pipe(
+  Effect.tapError((error) => Effect.logDebug("Traces scope denied", error._tag)),
   Effect.mapError(() => new TracesAccessDenied({})),
   Effect.andThen(enabled),
 );
@@ -38,6 +39,7 @@ const authorizePrime = Effect.gen(function* () {
   yield* enabled;
   if (!PrimeBridge.primeEnabled()) return yield* new TracesUnavailable({ reason: "disabled" });
   yield* requireEnvironmentScope(AuthOrchestrationOperateScope).pipe(
+    Effect.tapError((error) => Effect.logDebug("Traces scope denied", error._tag)),
     Effect.mapError(() => new TracesAccessDenied({})),
   );
   if (PrimeBridge.allowedPrimeRuns().length === 0) return yield* new TracesAccessDenied({});
@@ -45,6 +47,7 @@ const authorizePrime = Effect.gen(function* () {
 const authorizeCaptains = requireEnvironmentScope(AuthOrchestrationOperateScope).pipe(
   Effect.andThen(requireEnvironmentScope(AuthTerminalOperateScope)),
   Effect.andThen(requireEnvironmentScope(AuthFilesystemReadScope)),
+  Effect.tapError((error) => Effect.logDebug("Captains scope denied", error._tag)),
   Effect.mapError(() => new CaptainsDenied({})),
 );
 
@@ -61,15 +64,18 @@ export const layer = HttpApiBuilder.group(
     const workspace = Effect.fn("TracesHttp.workspace")(function* (threadId: ThreadId) {
       yield* authorize;
       yield* requireEnvironmentScope(AuthOrchestrationReadScope).pipe(
+        Effect.tapError((error) => Effect.logDebug("Traces scope denied", error._tag)),
         Effect.mapError(() => new TracesAccessDenied({})),
       );
-      const shell = yield* threads
-        .getThreadShell(threadId)
-        .pipe(Effect.mapError(() => new TracesUnavailable({ reason: "not_found" })));
+      const shell = yield* threads.getThreadShell(threadId).pipe(
+        Effect.tapError((error) => Effect.logDebug("Traces workspace lookup failed", error._tag)),
+        Effect.mapError(() => new TracesUnavailable({ reason: "not_found" })),
+      );
       if (shell === null) return yield* new TracesUnavailable({ reason: "not_found" });
-      const project = yield* projects
-        .get(shell.projectId)
-        .pipe(Effect.mapError(() => new TracesUnavailable({ reason: "not_found" })));
+      const project = yield* projects.get(shell.projectId).pipe(
+        Effect.tapError((error) => Effect.logDebug("Traces workspace lookup failed", error._tag)),
+        Effect.mapError(() => new TracesUnavailable({ reason: "not_found" })),
+      );
       if (Option.isNone(project)) return yield* new TracesUnavailable({ reason: "not_found" });
       return shell.worktreePath ?? project.value.workspaceRoot;
     });
@@ -110,6 +116,7 @@ export const layer = HttpApiBuilder.group(
         "saveReview",
         Effect.fn("TracesHttp.saveReview")(function* ({ payload }) {
           yield* requireEnvironmentScope(AuthFilesystemWriteScope).pipe(
+            Effect.tapError((error) => Effect.logDebug("Traces scope denied", error._tag)),
             Effect.mapError(() => new TracesAccessDenied({})),
           );
           if (!tracesCardWriteEnabled())

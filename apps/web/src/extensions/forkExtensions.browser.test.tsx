@@ -1,15 +1,33 @@
+import {
+  ENVIRONMENT_ID,
+  installFakeEnvironment,
+  renderConnected,
+  serveExtensions,
+  threadWithHistory,
+} from "./environment.testkit";
 import "~/index.css";
-import { EnvironmentId, ThreadId, type CaptainBoard } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ThreadId,
+  type CaptainBoard,
+  type CaptainRequest,
+} from "@t3tools/contracts";
 import { PROCUREMENT_ORCHESTRATOR } from "@t3tools/shared/extensions/prompt-modifiers/presetSchema";
 import { applyPreset } from "@t3tools/shared/extensions/prompt-modifiers/applyPreset";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { render } from "../../test/render";
-import { SidebarProvider, SidebarMenu } from "../components/ui/sidebar";
+import { SidebarProvider } from "../components/ui/sidebar";
 import { useRightPanelStore, migratePersistedRightPanelState } from "../rightPanelStore";
-import { ForkExtensionsFooter } from "./ForkExtensionsFooter";
+import { createMemoryHistory } from "@tanstack/react-router";
+import { AppRoot } from "../AppRoot";
+import "../components/ChatView";
+import { getRouter } from "../router";
+import { __setClientSettingsForTests } from "../hooks/useSettings";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { AppAtomRegistryProvider } from "../rpc/atomRegistry";
 import { tracesSurfaceEnabled, promptModifiersEnabled, captainsEnabled } from "./forkExtensions";
-import { requestCaptains } from "./captains/commands";
+import { readForkExtensionGates } from "./serverGates";
 import { SidebarContent } from "./captains/SidebarContent";
 import { openTraces, tracesLauncherActions } from "./traces-surface";
 import { recordTracesGate } from "./gateState";
@@ -24,69 +42,45 @@ import {
 } from "../components/settings/KeybindingsSettings.logic";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 
-vi.mock("./traces-surface/workingTraces", async () => {
-  const { Atom, AsyncResult } = await import("effect/reactivity");
-  const query = Atom.make(
-    AsyncResult.success({
-      primeConfigured: false,
-      cardWrite: false,
-      workingRead: true,
-      version: 1,
-      tracesEnabled: true,
-    }),
+async function mountThread() {
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: ["/" + ENVIRONMENT_ID + "/thread"] }),
   );
-  return { capabilitiesQuery: () => query };
-});
-vi.mock("../hooks/useShownThreadRouteTarget", () => ({
-  useShownThreadRouteTarget: () => ({
-    shownTarget: { kind: "server", threadRef: { environmentId: "local", threadId: "thread" } },
-  }),
-}));
-vi.mock("../state/server", async () => {
-  const { Atom } = await import("effect/reactivity");
-  const { DEFAULT_RESOLVED_KEYBINDINGS } = await import("@t3tools/shared/keybindings");
-  return {
-    primaryServerKeybindingsAtom: Atom.make(DEFAULT_RESOLVED_KEYBINDINGS),
-    themeServerEnvironmentThemesAtom: Atom.make([]),
-    serverEnvironment: { providersValueAtom: () => Atom.make([]) },
-  };
-});
-const gateState = vi.hoisted(() => ({ disabled: false }));
-vi.mock(import("../state/primaryEnvironment"), async (original) => {
-  const { Atom } = await import("effect/reactivity");
-  const { EnvironmentId } = await import("@t3tools/contracts");
-  return {
-    ...(await original()),
-    localEnvironmentIdAtom: Atom.make<EnvironmentId | null>(EnvironmentId.make("local")),
-  };
-});
-vi.mock("./captains/commands", () => ({ requestCaptains: vi.fn() }));
-vi.mock("./serverGates", async () => {
-  const flags = await import("./forkExtensions");
-  return {
-    useForkExtensionGates: () => ({
-      ...flags,
-      captainsEnabled: flags.captainsEnabled && !gateState.disabled,
-      promptModifiersEnabled: flags.promptModifiersEnabled && !gateState.disabled,
-      resolved: true,
-      failed: false,
-    }),
-    readForkExtensionGates: async () => ({ _tag: "Success", value: flags }),
-  };
-});
-vi.mock("../state/threads", async () => {
-  const { Atom, AsyncResult } = await import("effect/reactivity");
-  const Option = await import("effect/Option");
-  return {
-    environmentThreadShells: { threadShellAtom: () => Atom.make(null) },
-    useEnvironmentThread: () => ({ data: Option.none(), status: "live" }),
-    threadFamilies: {
-      familyAtom: () => Atom.make(AsyncResult.success({ threads: [], snapshotSequence: 0 })),
-    },
-  };
-});
+  await router.load();
+  const container = document.createElement("div");
+  container.style.height = "100dvh";
+  await page.viewport(1440, 900);
+  const screen = await render(<AppRoot router={router} />, { router: false, container });
+  return { ...screen, router };
+}
+
+function boardTransport(execute: (input: CaptainRequest) => Promise<CaptainBoard>) {
+  const calls: CaptainRequest[] = [];
+  const gates = { tracesSurfaceEnabled: true, promptModifiersEnabled: true, captainsEnabled: true };
+  const transport = serveExtensions((url, request) => {
+    if (url.pathname.endsWith("/gates")) return Response.json(gates);
+    if (url.pathname.endsWith("/captains"))
+      return request.json().then(async (input: CaptainRequest) => {
+        calls.push(input);
+        return Response.json(await execute(input));
+      });
+    return undefined;
+  });
+  return { calls, gates, [Symbol.dispose]: () => transport.mockRestore() };
+}
 
 it("honors startup build flags in the footer, launchers, persisted tabs and native send bytes", async () => {
+  using _environment = installFakeEnvironment([
+    threadWithHistory("thread", 1),
+    threadWithHistory("other", 1),
+  ]);
+  using transport = boardTransport(async () => exampleBoard);
+  const expectedCaptains = import.meta.env.VITE_FORK_EXPECT_CAPTAINS !== "false";
+  expect(captainsEnabled).toBe(expectedCaptains);
   const expectedTraces = import.meta.env.VITE_FORK_EXPECT_TRACES !== "false";
   const expectedPresets = import.meta.env.VITE_FORK_EXPECT_PRESETS === "true";
   expect({ tracesSurfaceEnabled, promptModifiersEnabled }).toEqual({
@@ -96,19 +90,49 @@ it("honors startup build flags in the footer, launchers, persisted tabs and nati
   expect(buildKeybindingCommandOptions(DEFAULT_RESOLVED_KEYBINDINGS).includes("traces.open")).toBe(
     tracesSurfaceEnabled,
   );
-  const environmentId = EnvironmentId.make("local");
+  const environmentId = ENVIRONMENT_ID;
   const target = { environmentId, threadId: ThreadId.make("thread") };
   recordTracesGate(environmentId, true);
   usePresetStore.setState({ definitions: {}, selections: {} });
   usePresetStore.getState().select(presetScope(environmentId, target), PROCUREMENT_ORCHESTRATOR);
   useRightPanelStore.setState({ byThreadKey: {} });
-  await using screen = await render(
-    <SidebarProvider>
-      <SidebarMenu>
-        <ForkExtensionsFooter />
-      </SidebarMenu>
-    </SidebarProvider>,
-  );
+  await using screen = await mountThread();
+  await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+  await readForkExtensionGates(environmentId);
+  if (tracesSurfaceEnabled)
+    await expect.element(screen.getByRole("button", { name: /^Traces/ }).first()).toBeVisible();
+  if (captainsEnabled) {
+    const button = screen.getByRole("button", { name: "Captains", exact: true });
+    await button.click();
+    await expect.element(screen.getByText("Hermes online")).toBeVisible();
+    const headings = [
+      button.element(),
+      screen.getByRole("button", { name: "Threads", exact: true }).element(),
+    ];
+    const mutations: MutationRecord[] = [];
+    const observer = new MutationObserver((records) => mutations.push(...records));
+    for (const node of headings)
+      observer.observe(node.parentElement!, {
+        attributes: true,
+        childList: true,
+        subtree: true,
+        characterData: true,
+      });
+    try {
+      await screen.getByText("Thread other", { exact: true }).first().click();
+      await vi.waitFor(() => expect(screen.router.state.location.pathname).toContain("/other"));
+      await screen.getByText("Thread thread", { exact: true }).first().click();
+      await vi.waitFor(() => expect(screen.router.state.location.pathname).toContain("/thread"));
+      expect(button.element()).toBe(headings[0]);
+      expect(screen.getByRole("button", { name: "Threads", exact: true }).element()).toBe(
+        headings[1],
+      );
+      expect(mutations).toEqual([]);
+      expect(transport.calls).toEqual([{ action: "list" }]);
+    } finally {
+      observer.disconnect();
+    }
+  } else expect(screen.container.querySelector('[aria-label="Captains"]')).toBeNull();
   expect(screen.container.querySelector('[aria-label^="Traces"]') !== null).toBe(
     tracesSurfaceEnabled,
   );
@@ -126,10 +150,12 @@ it("honors startup build flags in the footer, launchers, persisted tabs and nati
       isOpen: true,
       activeSurfaceId: "traces",
     });
-    await screen.rerender(<TracesSurface threadRef={target} />);
+
     await expect.element(screen.getByRole("tab", { name: "Working & Prime Traces" })).toBeVisible();
     await screen.rerender(
-      <TracesSurface threadRef={{ ...target, threadId: ThreadId.make("unrelated") }} />,
+      <AppAtomRegistryProvider>
+        <TracesSurface threadRef={{ ...target, threadId: ThreadId.make("unrelated") }} />
+      </AppAtomRegistryProvider>,
     );
     await expect.element(screen.getByText("No orchestration records yet.")).toBeVisible();
   } else openTraces(target);
@@ -203,20 +229,22 @@ it("honors startup build flags in the footer, launchers, persisted tabs and nati
 });
 
 it("hides the entire preset footer after confirmed server disable despite a saved selection", async () => {
-  const environmentId = EnvironmentId.make("local");
+  const environmentId = ENVIRONMENT_ID;
   const target = { environmentId, threadId: ThreadId.make("thread") };
-  gateState.disabled = true;
+  using _environment = installFakeEnvironment([threadWithHistory("thread", 1)]);
+  using transport = boardTransport(async () => exampleBoard);
+  transport.gates.promptModifiersEnabled = false;
   usePresetStore.getState().select(presetScope(environmentId, target), PROCUREMENT_ORCHESTRATOR);
-  await using screen = await render(
-    <SidebarProvider>
-      <SidebarMenu>
-        <ForkExtensionsFooter />
-      </SidebarMenu>
-    </SidebarProvider>,
+  await using screen = await mountThread();
+  await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+  await readForkExtensionGates(environmentId);
+  await vi.waitFor(() =>
+    expect(
+      usePresetStore.getState().selections[presetScope(environmentId, target)],
+    ).toBeUndefined(),
   );
   expect(screen.container.querySelector('[aria-label="Run Presets"]')).toBeNull();
   expect(screen.container.querySelector('[aria-label="Utilities"]')).toBeNull();
-  gateState.disabled = false;
 });
 
 it("holds cold persisted Traces until the first authoritative enabled or disabled answer", async () => {
@@ -288,10 +316,9 @@ const exampleBoard: CaptainBoard = {
 };
 
 it("requests Hermes only after opening Captains and shows the specialist handoff", async () => {
-  const send = vi.mocked(requestCaptains);
-  send.mockReset();
+  using _environment = installFakeEnvironment([]);
   const connection = Promise.withResolvers<CaptainBoard>();
-  send.mockImplementation(async (_, input) => {
+  using transport = boardTransport(async (input) => {
     if (input.action !== "start") return connection.promise;
     return {
       ...exampleBoard,
@@ -317,7 +344,7 @@ it("requests Hermes only after opening Captains and shows the specialist handoff
     };
   });
   const sidebar = () => (
-    <SidebarProvider key={String(gateState.disabled)}>
+    <SidebarProvider>
       <div className="flex h-150 w-72 flex-col bg-sidebar">
         <SidebarContent fixedHeader={<input aria-label="Search threads" />}>
           {Array.from({ length: 40 }, (_, index) => (
@@ -329,14 +356,17 @@ it("requests Hermes only after opening Captains and shows the specialist handoff
       </div>
     </SidebarProvider>
   );
-  gateState.disabled = true;
-  await using screen = await render(sidebar());
-  expect(screen.container.querySelector('[aria-label="Captains"]')).toBeNull();
-  gateState.disabled = false;
-  await screen.rerender(sidebar());
-  expect(send).not.toHaveBeenCalled();
+  transport.gates.captainsEnabled = false;
+  await using screen = await renderConnected(sidebar());
+  await readForkExtensionGates(ENVIRONMENT_ID);
+  await vi.waitFor(() =>
+    expect(screen.container.querySelector('[aria-label="Captains"]')).toBeNull(),
+  );
+  transport.gates.captainsEnabled = true;
+  await readForkExtensionGates(ENVIRONMENT_ID);
+  expect(transport.calls).toEqual([]);
   if (!captainsEnabled) return;
-  expect(screen.container.querySelector('[aria-label="Captains"]')).not.toBeNull();
+  await expect.element(screen.getByRole("button", { name: "Captains" })).toBeVisible();
   await page.viewport(1230, 820);
   const threads = screen.getByRole("button", { name: "Threads" });
   const search = screen.getByLabelText("Search threads");
@@ -353,7 +383,7 @@ it("requests Hermes only after opening Captains and shows the specialist handoff
   await expect.element(search).toBeVisible();
   expect(savedInput.checkVisibility()).toBe(true);
   await screen.getByRole("button", { name: "AGK Controller", exact: true }).click();
-  expect(send).toHaveBeenCalledExactlyOnceWith("local", { action: "list" });
+  await vi.waitFor(() => expect(transport.calls).toEqual([{ action: "list" }]));
   await expect
     .element(page.getByRole("dialog").getByRole("button", { name: "AGK Controller" }))
     .toHaveAttribute("aria-pressed", "true");
@@ -365,7 +395,7 @@ it("requests Hermes only after opening Captains and shows the specialist handoff
   await expect.element(page.getByText("Two units disputed.")).toBeVisible();
   await expect.element(page.getByText("Independent review")).toBeVisible();
   await expect.element(page.getByText("Operations Captain")).toBeVisible();
-  expect(send).toHaveBeenLastCalledWith("local", {
+  expect(transport.calls.at(-1)).toEqual({
     action: "start",
     id: expect.any(String),
     role: "accounting",
@@ -391,22 +421,21 @@ it("requests Hermes only after opening Captains and shows the specialist handoff
   expect(search.element()).toBe(savedInput);
   expect(viewport.scrollTop).toBe(120);
   await expect.element(search).toHaveValue("retain me");
-  expect(send).toHaveBeenCalledTimes(2);
+  expect(transport.calls).toHaveLength(2);
 });
 
 it("persists the selected worker picture and skills and uses that profile for a new job", async () => {
   if (!captainsEnabled) return;
-  gateState.disabled = false;
-  const send = vi.mocked(requestCaptains);
-  send.mockReset();
+
+  using _environment = installFakeEnvironment([]);
   let board = exampleBoard;
-  send.mockImplementation(async (_, input) => {
+  using transport = boardTransport(async (input) => {
     if (input.action === "saveProfile") {
       board = { ...board, profiles: [{ ...input.profile, revision: 1 }] };
     }
     return board;
   });
-  await using screen = await render(
+  await using screen = await renderConnected(
     <SidebarProvider>
       <div className="flex h-150 w-72 flex-col bg-sidebar">
         <SidebarContent>
@@ -432,9 +461,12 @@ it("persists the selected worker picture and skills and uses that profile for a 
   await expect.element(dialog.getByText("agk-qbo-controller")).toBeVisible();
   await dialog.getByLabelText("Assignment brief").fill("Example");
   await dialog.getByRole("button", { name: "Start assignment" }).click();
-  expect(send).toHaveBeenLastCalledWith(
-    "local",
-    expect.objectContaining({ action: "start", profileId: "agk-controller", revision: 1 }),
+  await vi.waitFor(() =>
+    expect(transport.calls.at(-1)).toMatchObject({
+      action: "start",
+      profileId: "agk-controller",
+      revision: 1,
+    }),
   );
 });
 

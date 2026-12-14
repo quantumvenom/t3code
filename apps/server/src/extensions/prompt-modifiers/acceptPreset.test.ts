@@ -23,14 +23,25 @@ import { compileLivePreset } from "./livePreset.ts";
 import { presetDelegateDefaults } from "./delegateDefaults.ts";
 import { acceptPreset, makePresetAcceptance } from "./acceptPreset.ts";
 import { presetWorkspace } from "./presetWorkspace.ts";
-import { ProjectStoreV2 } from "../../orchestration-v2/ProjectStore.ts";
-import * as Option from "effect/Option";
+import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
+import * as Sqlite from "../../persistence/Sqlite.ts";
+import { addProject } from "../projects.testkit.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as Harness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
+import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
+
+function catalogLayer(providers: ReadonlyArray<import("@t3tools/contracts").ServerProvider>) {
+  return Layer.effect(
+    ProviderRegistry.ProviderRegistry,
+    Effect.map(ProviderRegistry.ProviderRegistry, (registry) => ({
+      ...registry,
+      getProviders: Effect.succeed(providers),
+    })),
+  ).pipe(Layer.provide(ProviderRegistry.layerEmpty));
+}
 
 const threadId = ThreadId.make("preset-cutoff");
 const instanceId = ProviderInstanceId.make("codex");
@@ -103,9 +114,7 @@ const layer = Harness.layerWithRegistry(
   { name: "preset-acceptance-cutoff" },
   Registry.layerFromAdapters([adapter]),
   { runEffectWorker: false },
-).pipe(
-  Layer.provide(Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed(presetProviders) })),
-);
+).pipe(Layer.provide(catalogLayer(presetProviders)));
 it.effect(
   "dispatch accepts literal text without preset bytes when the host turns presets off before acceptance",
   () =>
@@ -425,11 +434,7 @@ it.effect(
               ),
           }),
         },
-      ).pipe(
-        Layer.provide(
-          Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed(presetProviders) }),
-        ),
-      );
+      ).pipe(Layer.provide(catalogLayer(presetProviders)));
       yield* Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
@@ -558,25 +563,16 @@ it.effect(
         }),
       ).toBe("/fixture/workspace");
       // Project-root dispatch without ambient ProjectionStoreV2/ProjectStoreV2 at call time
-      const projectRootAccept = yield* makePresetAcceptance.pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed(catalog) }),
-            Layer.mock(ProjectStoreV2)({
-              get: (id) =>
-                Effect.succeed(
-                  id === ProjectId.make("preset-project")
-                    ? Option.some({
-                        id,
-                        title: "Preset Project",
-                        workspaceRoot: "/fixture/workspace",
-                      } as never)
-                    : Option.none(),
-                ),
-            }),
-          ),
+      const context = yield* Layer.build(
+        Layer.merge(
+          catalogLayer(catalog),
+          ProjectStore.layer.pipe(Layer.provide(Sqlite.layerMemory)),
         ),
       );
+      yield* addProject(ProjectId.make("preset-project"), "/fixture/workspace").pipe(
+        Effect.provide(context),
+      );
+      const projectRootAccept = yield* makePresetAcceptance.pipe(Effect.provide(context));
       const acceptedRoot = yield* projectRootAccept(withSkill("workspace-skill"), "codex", {
         projectId: ProjectId.make("preset-project"),
         worktreePath: null,

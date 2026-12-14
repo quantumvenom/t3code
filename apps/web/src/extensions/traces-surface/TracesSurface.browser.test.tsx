@@ -1,7 +1,13 @@
+import {
+  ENVIRONMENT_ID,
+  serveExtensions,
+  renderConnected as render,
+  installFakeEnvironment,
+  threadWithHistory,
+} from "../environment.testkit";
 import "~/index.css";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
-  EnvironmentId,
   MessageId,
   NodeId,
   ProviderInstanceId,
@@ -14,131 +20,108 @@ import { useComposerDraftStore, composerTargetKey } from "../../composerDraftSto
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
-import { render } from "../../../test/render";
+import { readForkExtensionGates } from "../serverGates";
+import { nativeTraces } from "./nativeTraces";
+import { presetProviders } from "@t3tools/shared/extensions/prompt-modifiers/fixtures.testkit";
 import { RightPanelTabs, type RightPanelTabsProps } from "../../components/RightPanelTabs";
 import { useRightPanelStore } from "../../rightPanelStore";
-import TracesSurface from "./TracesSurface";
+import TracesSurface, { NativeTracesView } from "./TracesSurface";
 import { openTraces } from "./index";
 import { recordTracesGate } from "../gateState";
 
-const state = vi.hoisted(() => ({
-  workingReads: 0,
-  primeReady: false,
-  primeReads: 0,
-  enabled: true,
-  resolved: true,
-  cardWrite: false,
-  conflict: false,
-  mixedTimeline: false,
-  extraCard: false,
-  nativeFixture: false,
-  writes: [] as TraceReviewSave[],
-}));
-vi.mock("../serverGates", () => ({
-  useForkExtensionGates: () => ({
-    resolved: state.resolved,
-    tracesSurfaceEnabled: state.enabled,
-    promptModifiersEnabled: true,
-  }),
-}));
-vi.mock("../../state/server", async () => {
-  const { Atom } = await import("effect/reactivity");
-  const { presetProviders } =
-    await import("@t3tools/shared/extensions/prompt-modifiers/fixtures.testkit");
-  return {
-    serverEnvironment: { providersValueAtom: () => Atom.make(presetProviders) },
-    themeServerEnvironmentThemesAtom: Atom.make([]),
-  };
-});
-vi.mock("../../state/threads", async () => {
-  const { Atom, AsyncResult } = await import("effect/reactivity");
-  const Option = await import("effect/Option");
-  const family = Atom.make(AsyncResult.success({ threads: [], snapshotSequence: 0 }));
-  return {
-    environmentThreadShells: { threadShellAtom: () => Atom.make(null) },
-    useEnvironmentThread: (_environmentId: EnvironmentId, threadId: ThreadId) => {
-      if (!state.nativeFixture) return { data: Option.none(), status: "live" };
-      const runId = RunId.make("run:thread:thread%3Aproject%3Aabc:ordinal:1");
-      const userMessageId = MessageId.make("user-1");
-      const started = DateTime.makeUnsafe("2026-12-11T16:16:13.800Z");
-      const completed = DateTime.makeUnsafe("2026-12-11T16:16:43.817Z");
-      return {
-        status: "live",
-        data: Option.some({
-          thread: {
-            id: threadId,
-            title: "Orchestrator thread",
-            lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
-            modelSelection: {
-              instanceId: ProviderInstanceId.make("codex"),
-              model: "gpt-6.2-astra",
-              options: [{ id: "reasoningEffort", value: "xhigh" }],
-            },
-          },
-          runs: [
-            {
-              id: runId,
-              ordinal: 1,
-              userMessageId,
-              modelSelection: {
-                instanceId: ProviderInstanceId.make("codex"),
-                model: "gpt-6.1-sol",
-                options: [{ id: "reasoningEffort", value: "xhigh" }],
-              },
-              status: "completed",
-              requestedAt: started,
-              startedAt: started,
-              completedAt: completed,
-            },
-          ],
-          messages: [
-            {
-              id: userMessageId,
-              runId,
-              role: "user",
-              text: "Create a quick multiple-choice quiz",
-            },
-            {
-              id: MessageId.make("assistant-1"),
-              runId,
-              role: "assistant",
-              text: "Done.",
-            },
-          ],
-          subagents: [
-            {
-              id: NodeId.make("rev-1"),
-              threadId,
-              runId,
-              parentNodeId: NodeId.make("root"),
-              origin: "app_owned",
-              model: "gpt-6.2-astra",
-              modelSelection: {
-                instanceId: ProviderInstanceId.make("codex"),
-                model: "gpt-6.2-astra",
-                options: [{ id: "reasoningEffort", value: "xhigh" }],
-              },
-              executedModel: undefined,
-              childThreadId: ThreadId.make("child-rev"),
-              title: "Reviewer verify quiz answers",
-              prompt: "Verify quiz answers",
-              result: "Verified.",
-              promptOmitted: false,
-              resultOmitted: false,
-              status: "completed",
-              startedAt: started,
-              completedAt: completed,
-              updatedAt: completed,
-            },
-          ],
-        }),
-      };
+function nativeRows(threadId: ThreadId) {
+  const runId = RunId.make("run:thread:thread%3Aproject%3Aabc:ordinal:1");
+  const userMessageId = MessageId.make("user-1");
+  const started = DateTime.makeUnsafe("2026-12-11T16:16:13.800Z");
+  const completed = DateTime.makeUnsafe("2026-12-11T16:16:43.817Z");
+  return nativeTraces({
+    threadRef: { threadId, environmentId: ENVIRONMENT_ID },
+    family: [],
+    connected: true,
+    thread: {
+      id: threadId,
+      title: "Orchestrator thread",
+      lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
+      modelSelection: {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-6.2-astra",
+        options: [{ id: "reasoningEffort", value: "xhigh" }],
+      },
     },
-    threadFamilies: { familyAtom: () => family },
+    runs: [
+      {
+        id: runId,
+        ordinal: 1,
+        userMessageId,
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-6.1-sol",
+          options: [{ id: "reasoningEffort", value: "xhigh" }],
+        },
+        status: "completed",
+        requestedAt: started,
+        startedAt: started,
+        completedAt: completed,
+      },
+    ],
+    messages: [
+      {
+        id: userMessageId,
+        runId,
+        role: "user",
+        text: "Create a quick multiple-choice quiz",
+      },
+      {
+        id: MessageId.make("assistant-1"),
+        runId,
+        role: "assistant",
+        text: "Done.",
+      },
+    ],
+    subagents: [
+      {
+        id: NodeId.make("rev-1"),
+        threadId,
+        runId,
+        parentNodeId: NodeId.make("root"),
+        origin: "app_owned",
+        model: "gpt-6.2-astra",
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-6.2-astra",
+          options: [{ id: "reasoningEffort", value: "xhigh" }],
+        },
+        executedModel: undefined,
+        childThreadId: ThreadId.make("child-rev"),
+        title: "Reviewer verify quiz answers",
+        prompt: "Verify quiz answers",
+        result: "Verified.",
+        status: "completed",
+        startedAt: started,
+        completedAt: completed,
+        updatedAt: completed,
+      },
+    ],
+  });
+}
+
+function setup(name: string) {
+  const thread = threadWithHistory(name, 0);
+  const ref = { environmentId: ENVIRONMENT_ID, threadId: thread.id };
+  useComposerDraftStore.getState().setPrompt(ref, "");
+  const environment = installFakeEnvironment([thread], { providers: presetProviders });
+  const state = {
+    workingReads: 0,
+    primeReady: false,
+    primeReads: 0,
+    enabled: true,
+    cardWrite: false,
+    conflict: false,
+    mixedTimeline: false,
+    extraCard: false,
+    writes: [] as TraceReviewSave[],
+    pending: null as Promise<Response> | null,
   };
-});
-vi.mock("./workingTraces", async () => {
-  const { Atom, AsyncResult } = await import("effect/reactivity");
   const summary = {
     id: "row-1",
     trace_id: "quote-1",
@@ -151,70 +134,58 @@ vi.mock("./workingTraces", async () => {
     overlay: null,
     reviewRevision: null,
   };
-  const resolution = Atom.make(
-    AsyncResult.success({
-      status: "ready",
-      active: "procurement",
-      sources: [
-        { name: "procurement", sourceId: "a".repeat(32), status: "ready", primeRunId: "run_test" },
-      ],
-      diagnostic: null,
-    }),
-  );
-  const list = Atom.make(
-    AsyncResult.success({
-      items: [
-        summary,
-        { ...summary, id: "row-2", trace_id: "quote-2" },
-        { ...summary, id: "answer", trace_id: "training-1", snippet: "", answerOnly: true },
-      ],
-      nextCursor: null,
-      diagnostic: null,
-    }),
-  );
-  const detail = Atom.make(
-    AsyncResult.success({
+  const resolution = {
+    status: "ready",
+    active: "procurement",
+    sources: [
+      { name: "procurement", sourceId: "a".repeat(32), status: "ready", primeRunId: "run_test" },
+    ],
+    diagnostic: null,
+  };
+  const list = {
+    items: [
       summary,
-      observations: [{ quote: "Vendor said 3 weeks" }],
-      decision: "Confirm lead time?",
-      outcome: null,
-      metadata: { outcome: "POST-CUTOFF-SECRET" },
-      provenance: { file: "train.jsonl" },
-    }),
-  );
-  const secondDetail = Atom.make(
-    AsyncResult.success({
-      summary: { ...summary, id: "row-2", trace_id: "quote-2" },
-      observations: "Second prompt",
-      decision: {
-        action: "ask_vendor",
-        conflicting_fields: ["lead_time"],
-        verbatim_quotes: ["Three weeks"],
-        draft_body: "Please confirm",
-      },
-      outcome: null,
-      metadata: { outcome: "SECOND-OUTCOME" },
-      provenance: null,
-    }),
-  );
+      { ...summary, id: "row-2", trace_id: "quote-2" },
+      { ...summary, id: "answer", trace_id: "training-1", snippet: "", answerOnly: true },
+    ],
+    nextCursor: null,
+    diagnostic: null,
+  };
+  const detail = {
+    summary,
+    observations: [{ quote: "Vendor said 3 weeks" }],
+    decision: "Confirm lead time?",
+    outcome: null,
+    metadata: { outcome: "POST-CUTOFF-SECRET" },
+    provenance: { file: "train.jsonl" },
+  };
+  const secondDetail = {
+    summary: { ...summary, id: "row-2", trace_id: "quote-2" },
+    observations: "Second prompt",
+    decision: {
+      action: "ask_vendor",
+      conflicting_fields: ["lead_time"],
+      verbatim_quotes: ["Three weeks"],
+      draft_body: "Please confirm",
+    },
+    outcome: null,
+    metadata: { outcome: "SECOND-OUTCOME" },
+    provenance: null,
+  };
   const thirdSummary = { ...summary, id: "row-3", trace_id: "quote-3" };
-  const thirdDetail = Atom.make(
-    AsyncResult.success({
-      summary: thirdSummary,
-      observations: "Third prompt",
-      decision: null,
-      outcome: null,
-      metadata: null,
-      provenance: null,
-    }),
-  );
-  const threeCards = Atom.make(
-    AsyncResult.success({
-      items: [summary, { ...summary, id: "row-2", trace_id: "quote-2" }, thirdSummary],
-      nextCursor: null,
-      diagnostic: null,
-    }),
-  );
+  const thirdDetail = {
+    summary: thirdSummary,
+    observations: "Third prompt",
+    decision: null,
+    outcome: null,
+    metadata: null,
+    provenance: null,
+  };
+  const threeCards = {
+    items: [summary, { ...summary, id: "row-2", trace_id: "quote-2" }, thirdSummary],
+    nextCursor: null,
+    diagnostic: null,
+  };
   const mixedMessages = [
     { role: "user", timestamp: "2026-12-01T10:00:00Z", content: "PRE-CUTOFF-EVIDENCE" },
     { role: "assistant", timestamp: "2026-12-01T11:00:00Z", content: "MIXED-TIMELINE-OUTCOME" },
@@ -236,111 +207,91 @@ vi.mock("./workingTraces", async () => {
     metadata: null,
     provenance: null,
   };
-  const mixedDetail = Atom.make(AsyncResult.success(mixed));
-  const mixedList = Atom.make(
-    AsyncResult.success({ items: [mixed.summary], nextCursor: null, diagnostic: null }),
-  );
-  const capabilities = [false, true].map((cardWrite) =>
-    Atom.make(
-      AsyncResult.success({
+  const mixedDetail = mixed;
+  const mixedList = { items: [mixed.summary], nextCursor: null, diagnostic: null };
+  const prime = {
+    primeConfigured: true,
+    items: [{ runId: "run_test", models: ["synthetic-model"], traceCount: 1, asOf: null }],
+    nextCursor: null,
+    diagnostic: null,
+  };
+  const remote = {
+    primeConfigured: true,
+    items: [{ ...summary, trace_id: "remote-id", snippet: "synthetic-task" }],
+    nextCursor: null,
+    diagnostic: null,
+  };
+
+  const transport = serveExtensions(({ pathname }, request) => {
+    if (pathname.endsWith("/gates"))
+      return (
+        state.pending ??
+        Response.json({ tracesSurfaceEnabled: state.enabled, promptModifiersEnabled: true })
+      );
+    if (pathname.endsWith("/capabilities"))
+      return Response.json({
         tracesEnabled: true,
         workingRead: true,
-        primeConfigured: false,
-        cardWrite,
         version: 1,
-      }),
-    ),
-  );
-  const ready = Atom.make(
-    AsyncResult.success({
-      primeConfigured: true,
-      cardWrite: false,
-      workingRead: true,
-      version: 1,
-      tracesEnabled: true,
-    }),
-  );
-  const prime = Atom.make(
-    AsyncResult.success({
-      primeConfigured: true,
-      items: [{ runId: "run_test", models: ["synthetic-model"], traceCount: 1, asOf: null }],
-      nextCursor: null,
-      diagnostic: null,
-    }),
-  );
-  const remote = Atom.make(
-    AsyncResult.success({
-      primeConfigured: true,
-      items: [{ ...summary, trace_id: "remote-id", snippet: "synthetic-task" }],
-      nextCursor: null,
-      diagnostic: null,
-    }),
-  );
-  return {
-    resolutionQuery: () => {
+        primeConfigured: state.primeReady,
+        cardWrite: state.cardWrite,
+      });
+    if (pathname.endsWith("/resolve")) {
       state.workingReads++;
-      return resolution;
-    },
-    tracesQuery: () => (state.mixedTimeline ? mixedList : state.extraCard ? threeCards : list),
-    traceDetailQuery: ({ input }: { input: { traceId: string } }) =>
-      input.traceId === "row-mixed"
-        ? mixedDetail
-        : input.traceId === "row-3"
-          ? thirdDetail
-          : input.traceId === "row-2"
-            ? secondDetail
-            : detail,
-    capabilitiesQuery: () => (state.primeReady ? ready : capabilities[state.cardWrite ? 1 : 0]),
-    saveLocalReview: async (_environmentId: unknown, input: TraceReviewSave) => {
-      state.writes.push(input);
-      return {
-        _tag: "Success",
-        value: {
-          kind: state.conflict ? "conflict" : "saved",
-          value: {
-            reviewRevision: String(state.writes.length).padStart(64, "0"),
-            overlay: {
-              status: state.conflict ? "revise" : input.status,
-              notes: state.conflict ? "Latest reviewer notes" : (input.notes ?? ""),
-              editedDecision: input.editedDecision ?? null,
-              revisionPrompt: input.revisionPrompt ?? "",
-              updatedAt: "2026-12-11T00:00:00Z",
-            },
-          },
-        },
-      };
-    },
-    primeRunsQuery: () => {
+      return Response.json(resolution);
+    }
+    if (pathname.endsWith("/prime/runs")) {
       state.primeReads++;
-      return prime;
-    },
-    primeTracesQuery: () => remote,
-  };
-});
-
-let fixtureId = 0;
-function setup() {
-  const ref = {
-    environmentId: EnvironmentId.make("local"),
-    threadId: ThreadId.make("parent-" + ++fixtureId),
-  };
-  Object.assign(state, {
-    workingReads: 0,
-    primeReady: false,
-    primeReads: 0,
-    enabled: true,
-    resolved: true,
-    cardWrite: false,
-    conflict: false,
-    mixedTimeline: false,
-    extraCard: false,
-    nativeFixture: false,
-    writes: [],
+      return Response.json(prime);
+    }
+    if (pathname.endsWith("/prime/runs/run_test/traces")) return Response.json(remote);
+    if (pathname.endsWith("/traces"))
+      return Response.json(state.mixedTimeline ? mixedList : state.extraCard ? threeCards : list);
+    if (pathname.includes("/traces/sources/")) {
+      const row = pathname.endsWith("/row-mixed")
+        ? mixedDetail
+        : pathname.endsWith("/row-3")
+          ? thirdDetail
+          : pathname.endsWith("/row-2")
+            ? secondDetail
+            : detail;
+      return Response.json({ ...row, overlay: null, reviewRevision: null });
+    }
+    if (pathname.endsWith("/local/review"))
+      return request.json().then((input: TraceReviewSave) => {
+        state.writes.push(input);
+        const reviewRevision = String(state.writes.length).padStart(64, "0");
+        const overlay = {
+          status: state.conflict ? "revise" : input.status,
+          notes: state.conflict ? "Latest reviewer notes" : (input.notes ?? ""),
+          editedDecision: input.editedDecision ?? null,
+          revisionPrompt: input.revisionPrompt ?? "",
+          updatedAt: "2026-12-11T00:00:00Z",
+        };
+        return state.conflict
+          ? Response.json(
+              {
+                _tag: "TraceReviewConflict",
+                currentRevision: reviewRevision,
+                currentOverlay: overlay,
+              },
+              { status: 409 },
+            )
+          : Response.json({ reviewRevision, overlay });
+      });
+    return undefined;
   });
-  useComposerDraftStore.getState().setPrompt(ref, "");
-  return ref;
+  return {
+    ref,
+    state,
+    [Symbol.dispose]() {
+      transport.mockRestore();
+      environment[Symbol.dispose]();
+    },
+  };
 }
-function panelProps(ref: ReturnType<typeof setup>): RightPanelTabsProps {
+
+function panelProps(ref: ReturnType<typeof setup>["ref"]): RightPanelTabsProps {
   const noop = () => {};
   return {
     mode: "inline",
@@ -389,11 +340,9 @@ function panelProps(ref: ReturnType<typeof setup>): RightPanelTabsProps {
 }
 
 it("keeps native discovery independent of working pointers and opens a read-only trace inspector", async () => {
-  const ref = setup();
-  state.workingReads = 0;
-  state.enabled = true;
-  state.cardWrite = false;
-  state.writes = [];
+  using fixture = setup("native-inspector");
+  const { ref, state } = fixture;
+
   await using screen = await render(<TracesSurface threadRef={ref} />);
   await expect.element(screen.getByText("No orchestration records yet.")).toBeVisible();
   expect(state.workingReads).toBe(0);
@@ -426,7 +375,8 @@ it("keeps native discovery independent of working pointers and opens a read-only
 });
 
 it("reviews cards blind, stages a draft, navigates with scoped shortcuts and reloads conflicts", async () => {
-  const ref = setup();
+  using fixture = setup("blind-review");
+  const { ref, state } = fixture;
   state.enabled = true;
   state.cardWrite = true;
   state.conflict = false;
@@ -496,7 +446,8 @@ it("reviews cards blind, stages a draft, navigates with scoped shortcuts and rel
 });
 
 it("keeps mixed-timeline outcomes out of the snippet and blind editor until Reveal", async () => {
-  const ref = setup();
+  using fixture = setup("blind-timeline");
+  const { ref, state } = fixture;
   state.mixedTimeline = true;
   await using screen = await render(<TracesSurface threadRef={ref} />);
   await screen.getByRole("tab", { name: "Working & Prime Traces" }).click();
@@ -516,7 +467,8 @@ it("keeps mixed-timeline outcomes out of the snippet and blind editor until Reve
 });
 
 it("preserves unsent drafts until Append or Replace is explicitly chosen and never sends", async () => {
-  const ref = setup();
+  using fixture = setup("unsent-draft");
+  const { ref, state } = fixture;
   useComposerDraftStore.getState().setPrompt(ref, "My unsent work");
   await using screen = await render(<TracesSurface threadRef={ref} />);
   await screen.getByRole("tab", { name: "Working & Prime Traces" }).click();
@@ -548,7 +500,8 @@ it("preserves unsent drafts until Append or Replace is explicitly chosen and nev
 });
 
 it("advances after approval leaves Pending, preserving next/previous navigation and empty state", async () => {
-  const ref = setup();
+  using fixture = setup("pending-navigation");
+  const { ref, state } = fixture;
   state.cardWrite = true;
   state.extraCard = true;
   await using screen = await render(<TracesSurface threadRef={ref} />);
@@ -575,7 +528,8 @@ it("advances after approval leaves Pending, preserving next/previous navigation 
 });
 
 it("opens the same singleton from the empty launcher and populated plus menu", async () => {
-  const ref = setup();
+  using fixture = setup("singleton");
+  const { ref } = fixture;
   recordTracesGate(ref.environmentId, true);
   useRightPanelStore.setState({ byThreadKey: {} });
   const props = panelProps(ref);
@@ -605,7 +559,8 @@ it("opens the same singleton from the empty launcher and populated plus menu", a
 });
 
 it("drops a persisted surface when its server disables the extension", async () => {
-  const ref = setup();
+  using fixture = setup("server-disabled");
+  const { ref, state } = fixture;
   recordTracesGate(ref.environmentId, true);
   state.enabled = false;
   useRightPanelStore.setState({ byThreadKey: {} });
@@ -621,8 +576,10 @@ it("drops a persisted surface when its server disables the extension", async () 
 });
 
 it("retains a mounted cold Traces tab until an authoritative response and renders after enable", async () => {
-  const ref = setup();
-  state.resolved = false;
+  using fixture = setup("cold-restore");
+  const { ref, state } = fixture;
+  const cold = Promise.withResolvers<Response>();
+  state.pending = cold.promise;
   state.enabled = false;
   const key = scopedThreadKey(ref);
   useRightPanelStore.setState({
@@ -639,13 +596,14 @@ it("retains a mounted cold Traces tab until an authoritative response and render
   });
   await using screen = await render(<TracesSurface threadRef={ref} />);
   expect(useRightPanelStore.getState().byThreadKey[key]?.activeSurfaceId).toBe("traces");
-  state.resolved = true;
   state.enabled = true;
-  await screen.rerender(<TracesSurface threadRef={ref} />);
+  state.pending = null;
+  cold.resolve(Response.json({ tracesSurfaceEnabled: true, promptModifiersEnabled: true }));
+  await readForkExtensionGates(ref.environmentId);
   await expect.element(screen.getByText("No orchestration records yet.")).toBeVisible();
   expect(useRightPanelStore.getState().byThreadKey[key]?.activeSurfaceId).toBe("traces");
   state.enabled = false;
-  await screen.rerender(<TracesSurface threadRef={ref} />);
+  await readForkExtensionGates(ref.environmentId);
   await vi.waitFor(() =>
     expect(useRightPanelStore.getState().byThreadKey[key]?.activeSurfaceId).toBe("diff"),
   );
@@ -653,10 +611,11 @@ it("retains a mounted cold Traces tab until an authoritative response and render
 });
 
 it("shows an explicit empty-state prompt on an unsent draft without reading working traces", async () => {
-  setup();
+  using fixture = setup("empty-draft");
+  const { state } = fixture;
   const draftId = "draft-traces-empty" as never;
   const draftRef = {
-    environmentId: EnvironmentId.make("local"),
+    environmentId: ENVIRONMENT_ID,
     threadId: ThreadId.make("draft-thread-id"),
   };
   useComposerDraftStore.setState((prev) => ({
@@ -682,9 +641,15 @@ it("shows an explicit empty-state prompt on an unsent draft without reading work
 });
 
 it("renders human-readable run prompts, friendly dates, model names with icons, and reviewer tags", async () => {
-  const ref = setup();
-  state.nativeFixture = true;
-  await using screen = await render(<TracesSurface threadRef={ref} />);
+  using fixture = setup("run-presentation");
+  await using screen = await render(
+    <NativeTracesView
+      rows={nativeRows(fixture.ref.threadId)}
+      providers={presetProviders}
+      connected
+      onOpen={() => {}}
+    />,
+  );
   await expect.element(screen.getByText("Create a quick multiple-choice quiz")).toBeVisible();
   await expect.element(screen.getByText("Reviewer verify quiz answers")).toBeVisible();
   await expect.element(screen.getByText("reviewer", { exact: true })).toBeVisible();

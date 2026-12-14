@@ -103,7 +103,7 @@ function OriginBadge({ origin }: { origin: NativeTraceRow["origin"] }) {
   );
 }
 
-function NativeTracesView({
+export function NativeTracesView({
   rows,
   providers,
   connected,
