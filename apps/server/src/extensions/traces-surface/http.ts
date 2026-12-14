@@ -1,5 +1,8 @@
 import {
   AuthFilesystemReadScope,
+  AuthTerminalOperateScope,
+  CaptainsDenied,
+  CaptainsUnavailable,
   AuthFilesystemWriteScope,
   AuthOrchestrationReadScope,
   AuthOrchestrationOperateScope,
@@ -15,7 +18,9 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import { requireEnvironmentScope } from "../../auth/http.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
-import { forkExtensions } from "../forkExtensions.ts";
+import { captainsEnabled, forkExtensions } from "../forkExtensions.ts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Captains from "../captains/CaptainsService.ts";
 import { tracesCardWriteEnabled } from "./cardWriteGate.ts";
 import * as TracesService from "./TracesService.ts";
 import * as PrimeBridge from "./primeBridge.ts";
@@ -37,12 +42,19 @@ const authorizePrime = Effect.gen(function* () {
   );
   if (PrimeBridge.allowedPrimeRuns().length === 0) return yield* new TracesAccessDenied({});
 });
+const authorizeCaptains = requireEnvironmentScope(AuthOrchestrationOperateScope).pipe(
+  Effect.andThen(requireEnvironmentScope(AuthTerminalOperateScope)),
+  Effect.andThen(requireEnvironmentScope(AuthFilesystemReadScope)),
+  Effect.mapError(() => new CaptainsDenied({})),
+);
 
 export const layer = HttpApiBuilder.group(
   EnvironmentHttpApi,
   "forkTraces",
   Effect.fnUntraced(function* (handlers) {
     const traces = yield* TracesService.TracesService;
+    const captains = yield* Captains.CaptainsService;
+    const platform = yield* HostProcess.Platform;
     const prime = yield* PrimeBridge.PrimeBridge;
     const threads = yield* ThreadManagementService.ThreadManagementService;
     const projects = yield* ProjectStore.ProjectStoreV2;
@@ -62,7 +74,20 @@ export const layer = HttpApiBuilder.group(
       return shell.worktreePath ?? project.value.workspaceRoot;
     });
     return handlers
-      .handle("gates", () => Effect.sync(forkExtensions))
+      .handle("gates", () =>
+        authorizeCaptains.pipe(
+          Effect.map(() => ({ ...forkExtensions(), captainsEnabled: captainsEnabled(platform) })),
+          Effect.orElseSucceed(forkExtensions),
+        ),
+      )
+      .handle(
+        "captains",
+        Effect.fn("CaptainsHttp.execute")(function* ({ payload }) {
+          yield* authorizeCaptains;
+          if (!captainsEnabled(platform)) return yield* new CaptainsUnavailable({});
+          return yield* captains.execute(payload);
+        }),
+      )
       .handle(
         "capabilities",
         Effect.fn("TracesHttp.capabilities")(function* () {
@@ -137,5 +162,6 @@ export const layer = HttpApiBuilder.group(
   }),
 ).pipe(
   Layer.provide(TracesService.layer),
+  Layer.provide(Captains.layer),
   Layer.provide(PrimeBridge.layer().pipe(Layer.provide(PrimeBridge.transportLayer))),
 );

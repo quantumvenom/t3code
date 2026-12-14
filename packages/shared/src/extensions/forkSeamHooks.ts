@@ -6,6 +6,15 @@ export interface ForkSeamHook {
 }
 
 export const forkSeamHooks: Readonly<Record<string, ReadonlyArray<ForkSeamHook>>> = {
+  "apps/web/src/components/Sidebar.tsx": [
+    {
+      file: "apps/web/src/components/Sidebar.tsx",
+      before: 'import { SidebarContent, SidebarGroup, useSidebarMobile } from "./ui/sidebar";',
+      after:
+        'import { SidebarContent } from "../extensions/captains/SidebarContent";\nimport { SidebarGroup, useSidebarMobile } from "./ui/sidebar";',
+      count: 1,
+    },
+  ],
   "apps/web/src/components/sidebar/SidebarChrome.tsx": [
     {
       file: "apps/web/src/components/sidebar/SidebarChrome.tsx",

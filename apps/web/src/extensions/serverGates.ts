@@ -10,11 +10,15 @@ import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { tracesSurfaceEnabled, promptModifiersEnabled } from "./forkExtensions";
+import { tracesSurfaceEnabled, promptModifiersEnabled, captainsEnabled } from "./forkExtensions";
 import { recordTracesGate } from "./gateState";
 import { clearEnvironmentPresets } from "./prompt-modifiers/presetStore";
 
-const unavailable = { tracesSurfaceEnabled: false, promptModifiersEnabled: false };
+const unavailable: {
+  tracesSurfaceEnabled: boolean;
+  promptModifiersEnabled: boolean;
+  captainsEnabled?: boolean;
+} = { tracesSurfaceEnabled: false, promptModifiersEnabled: false };
 const disabledAtom = Atom.make(AsyncResult.success(unavailable));
 const disabledLearnedAtom = Atom.make(null);
 export function unsupportedGates(error: unknown): boolean {
@@ -74,7 +78,7 @@ const command = createEnvironmentCommand(connectionAtomRuntime, {
 
 export function useForkExtensionGates(environmentId: EnvironmentId | null) {
   const result = useAtomValue(
-    environmentId && (tracesSurfaceEnabled || promptModifiersEnabled)
+    environmentId && (tracesSurfaceEnabled || promptModifiersEnabled || captainsEnabled)
       ? query({ environmentId, input: { environmentId } })
       : disabledAtom,
   );
@@ -82,6 +86,7 @@ export function useForkExtensionGates(environmentId: EnvironmentId | null) {
   const server = learned ?? (AsyncResult.isSuccess(result) ? result.value : unavailable);
   return {
     resolved: learned !== null || AsyncResult.isSuccess(result),
+    captainsEnabled: captainsEnabled && server.captainsEnabled === true,
     failed: learned === null && AsyncResult.isFailure(result),
     tracesSurfaceEnabled: tracesSurfaceEnabled && server.tracesSurfaceEnabled,
     promptModifiersEnabled: promptModifiersEnabled && server.promptModifiersEnabled,

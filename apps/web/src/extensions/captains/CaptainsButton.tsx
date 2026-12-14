@@ -1,0 +1,41 @@
+import { ChevronRightIcon } from "lucide-react";
+import { memo, type ReactNode } from "react";
+import { SidebarMenuButton } from "../../components/ui/sidebar";
+import { cn } from "../../lib/utils";
+
+export const CaptainsButton = memo(function CaptainsButton({
+  label,
+  controls,
+  expanded,
+  onClick,
+  icon,
+}: {
+  label: string;
+  controls: string;
+  expanded: boolean;
+  onClick: () => void;
+  icon: ReactNode;
+}) {
+  return (
+    <div className="shrink-0 px-2 py-0.5">
+      <SidebarMenuButton
+        type="button"
+        aria-expanded={expanded}
+        aria-controls={controls}
+        aria-label={label}
+        isActive={expanded}
+        onClick={onClick}
+        className="h-9"
+      >
+        <span className="flex size-5 shrink-0 items-center justify-center">{icon}</span>
+        <span className="truncate font-semibold tracking-tight">{label}</span>
+        <ChevronRightIcon
+          className={cn(
+            "ms-auto size-3.5 text-muted-foreground",
+            expanded ? "rotate-90" : "rtl:rotate-180",
+          )}
+        />
+      </SidebarMenuButton>
+    </div>
+  );
+});

@@ -152,6 +152,16 @@ it.effect(
           ),
         );
       const json = (response: Response) => Effect.promise(() => response.json());
+      const captain = (body: string) => call("../captains", "POST", body);
+      vi.stubEnv("T3_FORK_CAPTAINS_ENABLED", "on");
+      expect((yield* captain('{"action":"list"}')).status).toBe(403);
+      scopes.add("orchestration:operate");
+      expect((yield* captain('{"action":"list"}')).status).toBe(403);
+      scopes.add("terminal:operate");
+      expect((yield* captain('{"action":"cancel","id":"../board"}')).status).toBe(400);
+      vi.stubEnv("T3_FORK_CAPTAINS_ENABLED", "off");
+      expect((yield* captain('{"action":"list"}')).status).toBe(503);
+      scopes = new Set(["filesystem:read", "orchestration:read"]);
       expect(yield* json(yield* call("capabilities"))).toMatchObject({
         cardWrite: false,
         workingRead: true,

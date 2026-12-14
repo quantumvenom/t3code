@@ -3,6 +3,8 @@ import * as HttpApiGroup from "effect/http-api/HttpApiGroup";
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
 import * as HttpApiSchema from "effect/http-api/HttpApiSchema";
 import { ThreadId } from "../../baseSchemas.ts";
+import { captainsEndpoint } from "../captains/contracts.ts";
+export * from "../captains/contracts.ts";
 
 export const TracePointerRegistry = Schema.Struct({
   version: Schema.Literal(1),
@@ -196,6 +198,7 @@ const thread = Schema.Struct({
 });
 const sourceParams = Schema.Struct({ sourceId: Schema.String.check(Schema.isMaxLength(128)) });
 export const tracesHttpApi = HttpApiGroup.make("forkTraces")
+  .add(captainsEndpoint)
   .add(
     HttpApiEndpoint.post("saveReview", "/api/extensions/traces/local/review", {
       headers,
@@ -210,6 +213,7 @@ export const tracesHttpApi = HttpApiGroup.make("forkTraces")
       success: Schema.Struct({
         tracesSurfaceEnabled: Schema.Boolean,
         promptModifiersEnabled: Schema.Boolean,
+        captainsEnabled: Schema.optionalKey(Schema.Boolean),
       }),
     }),
   )

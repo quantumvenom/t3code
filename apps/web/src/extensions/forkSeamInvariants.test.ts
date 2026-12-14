@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 import { forkSeamManifest } from "@t3tools/shared/extensions/forkSeamManifest";
 import {
+  resolveCaptains,
   resolveForkExtensions,
   resolveTracesCardWrite,
 } from "@t3tools/shared/extensions/forkExtensions";
@@ -138,7 +139,15 @@ describe("fork extension boundaries", () => {
       for (const path of Object.keys(forkSeamHooks)) {
         const original = git("show", `${forkSeamManifest.baselineSha}:${path}`);
         const baseline = syntax(original);
-        const source = restoreHooks(path, sourceAt(snapshot, path));
+        // Pre-Captains snapshots must match the upstream sidebar verbatim.
+        const predatesSections =
+          path === "apps/web/src/components/Sidebar.tsx" &&
+          !sourceAt(snapshot, "packages/shared/src/extensions/forkSeamManifest.ts").includes(
+            `"${path}"`,
+          );
+        const source = predatesSections
+          ? sourceAt(snapshot, path)
+          : restoreHooks(path, sourceAt(snapshot, path));
         const candidate = syntax(source);
         const mismatch = [...candidate].findIndex(
           (character, index) => character !== baseline[index],
@@ -208,7 +217,12 @@ describe("fork extension boundaries", () => {
         `Undeclared fork seam: ${path}`,
       ).toBe(true);
     }
-    for (const snapshot of snapshots)
+    for (const snapshot of snapshots) {
+      const captainsKeys = sourceAt(snapshot, "apps/web/src/extensions/forkExtensions.ts").includes(
+        "resolveCaptains",
+      )
+        ? forkSeamManifest.captainsCatalogKeys
+        : [];
       for (const path of generatedCatalogs) {
         const before = JSON.parse(git("show", `${baselineSha}:${path}`)) as Record<string, unknown>;
         const after = JSON.parse(sourceAt(snapshot, path)) as Record<string, unknown>;
@@ -219,8 +233,11 @@ describe("fork extension boundaries", () => {
             .filter((key) => !Object.hasOwn(before, key))
             .sort(),
           `${snapshot}:${path}: declared catalog keys`,
-        ).toEqual([...forkSeamManifest.addedCatalogKeys, ...remediationCatalogKeys].sort());
+        ).toEqual(
+          [...forkSeamManifest.addedCatalogKeys, ...remediationCatalogKeys, ...captainsKeys].sort(),
+        );
       }
+    }
   });
 
   it("keeps extension internals behind declared hosts and credentials on the server", () => {
@@ -254,6 +271,11 @@ describe("fork extension boundaries", () => {
   });
 
   it("makes the master switch authoritative while preserving independent feature gates", () => {
+    expect(resolveCaptains({})).toBe(true);
+    expect(resolveCaptains({ T3_FORK_CAPTAINS_ENABLED: "off" })).toBe(false);
+    expect(resolveCaptains({ T3_FORK_EXTENSIONS: "off", T3_FORK_CAPTAINS_ENABLED: "on" })).toBe(
+      false,
+    );
     expect(resolveForkExtensions({})).toEqual({
       tracesSurfaceEnabled: true,
       promptModifiersEnabled: false,

@@ -1,14 +1,16 @@
 import "~/index.css";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId, type CaptainBoard } from "@t3tools/contracts";
 import { PROCUREMENT_ORCHESTRATOR } from "@t3tools/shared/extensions/prompt-modifiers/presetSchema";
 import { applyPreset } from "@t3tools/shared/extensions/prompt-modifiers/applyPreset";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 import { render } from "../../test/render";
 import { SidebarProvider, SidebarMenu } from "../components/ui/sidebar";
 import { useRightPanelStore, migratePersistedRightPanelState } from "../rightPanelStore";
 import { ForkExtensionsFooter } from "./ForkExtensionsFooter";
-import { tracesSurfaceEnabled, promptModifiersEnabled } from "./forkExtensions";
+import { tracesSurfaceEnabled, promptModifiersEnabled, captainsEnabled } from "./forkExtensions";
+import { requestCaptains } from "./captains/commands";
+import { SidebarContent } from "./captains/SidebarContent";
 import { openTraces, tracesLauncherActions } from "./traces-surface";
 import { recordTracesGate } from "./gateState";
 import { tracesKeybindings, tracesCommandOptions } from "./traces-surface/keybindings";
@@ -50,11 +52,21 @@ vi.mock("../state/server", async () => {
   };
 });
 const gateState = vi.hoisted(() => ({ disabled: false }));
+vi.mock(import("../state/primaryEnvironment"), async (original) => {
+  const { Atom } = await import("effect/reactivity");
+  const { EnvironmentId } = await import("@t3tools/contracts");
+  return {
+    ...(await original()),
+    localEnvironmentIdAtom: Atom.make<EnvironmentId | null>(EnvironmentId.make("local")),
+  };
+});
+vi.mock("./captains/commands", () => ({ requestCaptains: vi.fn() }));
 vi.mock("./serverGates", async () => {
   const flags = await import("./forkExtensions");
   return {
     useForkExtensionGates: () => ({
       ...flags,
+      captainsEnabled: flags.captainsEnabled && !gateState.disabled,
       promptModifiersEnabled: flags.promptModifiersEnabled && !gateState.disabled,
       resolved: true,
       failed: false,
@@ -252,6 +264,178 @@ it("holds cold persisted Traces until the first authoritative enabled or disable
     );
     expect(confirmed.activeSurfaceId).toBe(tracesSurfaceEnabled && enabled ? "traces" : "diff");
   }
+});
+
+const exampleBoard: CaptainBoard = {
+  online: true,
+  detail: null,
+  jobs: [],
+  profiles: [
+    {
+      id: "agk-controller",
+      name: "AGK Controller",
+      role: "accounting",
+      avatar: null,
+      skills: [],
+      revision: 0,
+    },
+  ],
+  availableSkills: {
+    accounting: ["agk-qbo-controller"],
+    procurement: ["procurement-ops"],
+    maintenance: [],
+  },
+};
+
+it("requests Hermes only after opening Captains and shows the specialist handoff", async () => {
+  const send = vi.mocked(requestCaptains);
+  send.mockReset();
+  const connection = Promise.withResolvers<CaptainBoard>();
+  send.mockImplementation(async (_, input) => {
+    if (input.action !== "start") return connection.promise;
+    return {
+      ...exampleBoard,
+      jobs: [
+        {
+          id: input.id,
+          role: input.role,
+          profileId: input.profileId ?? input.role,
+          title: input.brief,
+          status: "running",
+          created: 1797118758,
+        },
+      ],
+      detail: {
+        id: input.id,
+        brief: input.brief,
+        steps: [
+          { role: input.role, status: "done", message: "Two units disputed." },
+          { role: "review", status: "running", message: null },
+          { role: "operations", status: "todo", message: null },
+        ],
+      },
+    };
+  });
+  const sidebar = () => (
+    <SidebarProvider key={String(gateState.disabled)}>
+      <div className="flex h-150 w-72 flex-col bg-sidebar">
+        <SidebarContent fixedHeader={<input aria-label="Search threads" />}>
+          {Array.from({ length: 40 }, (_, index) => (
+            <span className="block h-9 shrink-0" key={index}>
+              Saved thread {index}
+            </span>
+          ))}
+        </SidebarContent>
+      </div>
+    </SidebarProvider>
+  );
+  gateState.disabled = true;
+  await using screen = await render(sidebar());
+  expect(screen.container.querySelector('[aria-label="Captains"]')).toBeNull();
+  gateState.disabled = false;
+  await screen.rerender(sidebar());
+  expect(send).not.toHaveBeenCalled();
+  if (!captainsEnabled) return;
+  expect(screen.container.querySelector('[aria-label="Captains"]')).not.toBeNull();
+  await page.viewport(1230, 820);
+  const threads = screen.getByRole("button", { name: "Threads" });
+  const search = screen.getByLabelText("Search threads");
+  await expect.element(threads).toHaveAttribute("aria-expanded", "true");
+  await search.fill("retain me");
+  const savedInput = search.element();
+  const viewport = screen.container.querySelector<HTMLElement>(
+    '[data-slot="scroll-area-viewport"]',
+  )!;
+  viewport.scrollTop = 120;
+  expect(viewport.scrollTop).toBe(120);
+  await screen.getByRole("button", { name: "Captains" }).click();
+  await expect.element(threads).toHaveAttribute("aria-expanded", "true");
+  await expect.element(search).toBeVisible();
+  expect(savedInput.checkVisibility()).toBe(true);
+  await screen.getByRole("button", { name: "AGK Controller", exact: true }).click();
+  expect(send).toHaveBeenCalledExactlyOnceWith("local", { action: "list" });
+  await expect
+    .element(page.getByRole("dialog").getByRole("button", { name: "AGK Controller" }))
+    .toHaveAttribute("aria-pressed", "true");
+  await page.getByLabelText("Assignment brief").fill("Compare the invoice to the receipt.");
+  await expect.element(page.getByRole("button", { name: "Start assignment" })).toBeDisabled();
+  connection.resolve(exampleBoard);
+  await expect.element(page.getByRole("dialog").getByText("Hermes online")).toBeVisible();
+  await page.getByRole("button", { name: "Start assignment" }).click();
+  await expect.element(page.getByText("Two units disputed.")).toBeVisible();
+  await expect.element(page.getByText("Independent review")).toBeVisible();
+  await expect.element(page.getByText("Operations Captain")).toBeVisible();
+  expect(send).toHaveBeenLastCalledWith("local", {
+    action: "start",
+    id: expect.any(String),
+    role: "accounting",
+    profileId: "agk-controller",
+    revision: 0,
+    brief: "Compare the invoice to the receipt.",
+  });
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  await expect.element(screen.getByText("Compare the invoice to the receipt.")).toBeVisible();
+  await screen.getByRole("button", { name: "Captains" }).click();
+  await expect
+    .element(screen.getByRole("button", { name: "Captains" }))
+    .toHaveAttribute("aria-expanded", "false");
+  await expect.element(search).toBeVisible();
+  await screen.getByRole("button", { name: "Captains" }).click();
+  await expect.element(screen.getByText("Compare the invoice to the receipt.")).toBeVisible();
+  await threads.click();
+  expect(savedInput.checkVisibility()).toBe(false);
+  await expect.element(screen.getByText("Hermes online")).toBeVisible();
+  await threads.click();
+  await expect.element(search).toBeVisible();
+  expect(search.element()).toBe(savedInput);
+  expect(viewport.scrollTop).toBe(120);
+  await expect.element(search).toHaveValue("retain me");
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
+it("persists the selected worker picture and skills and uses that profile for a new job", async () => {
+  if (!captainsEnabled) return;
+  gateState.disabled = false;
+  const send = vi.mocked(requestCaptains);
+  send.mockReset();
+  let board = exampleBoard;
+  send.mockImplementation(async (_, input) => {
+    if (input.action === "saveProfile") {
+      board = { ...board, profiles: [{ ...input.profile, revision: 1 }] };
+    }
+    return board;
+  });
+  await using screen = await render(
+    <SidebarProvider>
+      <div className="flex h-150 w-72 flex-col bg-sidebar">
+        <SidebarContent>
+          <span>Thread</span>
+        </SidebarContent>
+      </div>
+    </SidebarProvider>,
+  );
+  await screen.getByRole("button", { name: "Captains" }).click();
+  await screen.getByRole("button", { name: "Edit profile · AGK Controller" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText("agk-qbo-controller").click();
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 16;
+  const image = await new Promise<Blob>((resolve) => canvas.toBlob((blob) => resolve(blob!)));
+  const input = dialog.element().querySelector<HTMLInputElement>('input[type="file"]')!;
+  await userEvent.upload(input, new File([image], "avatar.png", { type: "image/png" }));
+  await dialog.getByRole("button", { name: "Save profile" }).click();
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(board.profiles[0]?.avatar).toMatch(/^data:image\/jpeg;base64,/);
+  expect(board.profiles[0]?.skills).toEqual(["agk-qbo-controller"]);
+  await screen.getByRole("button", { name: "AGK Controller", exact: true }).click();
+  await expect.element(dialog.getByText("agk-qbo-controller")).toBeVisible();
+  await dialog.getByLabelText("Assignment brief").fill("Example");
+  await dialog.getByRole("button", { name: "Start assignment" }).click();
+  expect(send).toHaveBeenLastCalledWith(
+    "local",
+    expect.objectContaining({ action: "start", profileId: "agk-controller", revision: 1 }),
+  );
 });
 
 it("omits disabled Traces and its shortcut from displayed Settings rows and picker", () => {
