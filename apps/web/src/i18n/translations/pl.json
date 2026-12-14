@@ -25284,7 +25284,6 @@
   "063404cd5a667474": "Profil",
   "cd9971cf649b5497": "Wyświetlany wszędzie obok nazwy",
   "0ec77918cb78d271": "Alias",
-  "173bbecda2e6d4cb": "Krótka nazwa do wzmianek i komunikacji z innymi Captainami",
   "1f59ba1b6e997fe0": "Wybierz unikatowy alias złożony z liter, cyfr, podkreśleń lub łączników.",
   "5e8486b4fd70d886": "Organizacja",
   "4f5d447c4bad663b": "Pokazuj aktualizacje, gdy sekcja Captains jest otwarta.",
@@ -25297,10 +25296,16 @@
   "814f92008ebdc2ed": "Tylko doradztwo. Zespół używa Kanban do odczytywania zadań, zadawania pytań i raportowania wyników. Nie może wysyłać, publikować, płacić ani scalać zmian.",
   "19eb9dc58837349f": ["Zasady dla ", ["name"], " i zespołu oraz prywatne instrukcje Captaina"],
   "e7387aa504b8b9bb": "Brak instrukcji",
-  "6aa6f9745526c78a": ["Podaj instrukcje na czacie z ", ["name"], ", a Captain zapisze je tutaj"],
   "c41f2bfae55e1835": "Wpisz samodzielnie",
   "7990e7f8e8200a0f": "Markdown",
   "d361757314668b68": "Utwórz Captaina",
   "e33c415d35c2e8e9": "Możesz mieć do 16 Captainów.",
-  "ccf228a104823e66": "Usuń zdjęcie"
+  "ccf228a104823e66": "Usuń zdjęcie",
+  "88677332b01209a5": "Porównaj dostarczone faktury, zamówienia i potwierdzenia odbioru. Wskaż rozbieżności i braki w danych źródłowych.",
+  "ebcf8797e5b666ee": "Przejrzyj dostarczony raport wiekowania zobowiązań. Podsumuj przeterminowane salda według dostawców i wypisz nierozstrzygnięte kwestie.",
+  "92d84f20a1a56a14": "Porównaj dostarczone informacje o wydaniu z repozytorium źródłowego ze zmianami w forku. Wskaż konflikty, testy i kroki potrzebne do wycofania zmian.",
+  "8a0cf0c0826979f4": "Krótki alias wyświetlany pod nazwą Kapitana.",
+  "f025ae608b9149cb": "Wpisz na czacie /agents lub /crew, a następnie instrukcje, albo napisz je tutaj.",
+  "56a13e1855cc8370": "Nie udało się potwierdzić zatrzymania czasomierza w Ubuntu.",
+  "3d3c0d83303356b5": "Zapisano zmiany. Sprawdź t3-captains.timer w Ubuntu lub spróbuj ponownie w sekcji Automatyzacje."
 }

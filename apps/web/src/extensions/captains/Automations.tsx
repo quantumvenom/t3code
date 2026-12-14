@@ -1,4 +1,4 @@
-import type { CaptainAutomation, CaptainConversation } from "@t3tools/contracts";
+import type { CaptainAutomation, CaptainConversation, EnvironmentId } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { CalendarClockIcon, PlayIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { Button } from "../../components/ui/button";
@@ -9,7 +9,11 @@ import { requestConfirmDialog } from "../../confirmDialog";
 import { randomUUID } from "../../lib/utils";
 import type { BoardRequest } from "./useBoard";
 
+const runRequestIds = new Map<string, string>();
+const defaultTime = "09:00";
+
 export function Automations({
+  environmentId,
   chat,
   online,
   rule,
@@ -18,6 +22,7 @@ export function Automations({
   save,
   onRun,
 }: {
+  environmentId: EnvironmentId;
   chat: CaptainConversation;
   online: boolean;
   rule: CaptainAutomation | null;
@@ -43,20 +48,17 @@ export function Automations({
     {
       name: gt`Daily invoice & PO check`,
       trigger: "daily",
-      instructions:
-        "Compare the supplied invoices, POs and receipts. Flag discrepancies and missing source data.",
+      instructions: gt`Compare the supplied invoices, POs and receipts. Flag discrepancies and missing source data.`,
     },
     {
       name: gt`Weekly vendor aging review`,
       trigger: "weekly",
-      instructions:
-        "Review the supplied aging report. Summarize overdue balances by vendor and list unresolved questions.",
+      instructions: gt`Review the supplied aging report. Summarize overdue balances by vendor and list unresolved questions.`,
     },
     {
       name: gt`Upstream fork sync review`,
       trigger: "manual",
-      instructions:
-        "Review supplied upstream release notes against the fork changes. Identify conflicts, tests and rollback steps.",
+      instructions: gt`Review supplied upstream release notes against the fork changes. Identify conflicts, tests and rollback steps.`,
     },
   ] as const;
   function create(template?: (typeof templates)[number]) {
@@ -65,7 +67,7 @@ export function Automations({
       revision: -1,
       name: "",
       instructions: "",
-      time: "09:00",
+      time: defaultTime,
       weekday: 0,
       trigger: "daily",
       enabled: true,
@@ -74,16 +76,21 @@ export function Automations({
     });
   }
   async function run(item: CaptainAutomation) {
+    const key = JSON.stringify([environmentId, profileId, item.id]);
+    const id = runRequestIds.get(key) ?? randomUUID();
+    runRequestIds.set(key, id);
     if (
       await save({
         action: "runAutomation",
-        id: randomUUID(),
+        id,
         profileId,
         automationId: item.id,
         revision: item.revision,
       })
-    )
+    ) {
+      if (runRequestIds.get(key) === id) runRequestIds.delete(key);
       onRun();
+    }
   }
   async function remove(item: CaptainAutomation) {
     if (await requestConfirmDialog(gt`Delete this automation?`, { variant: "destructive" }))
@@ -98,7 +105,8 @@ export function Automations({
     return save({ action: "saveAutomation", profileId, automation });
   }
   async function submit(item: CaptainAutomation) {
-    if (await persist({ ...item, name: item.name.trim() })) setRule(null);
+    if (await persist({ ...item, name: item.name.trim(), time: item.time || defaultTime }))
+      setRule(null);
   }
   const full = chat.automations.length >= 12;
   if (!rule)
@@ -293,7 +301,12 @@ export function Automations({
           </label>
           <Button variant="ghost" onClick={() => setRule(null)}>{gt`Cancel`}</Button>
           <Button
-            disabled={writing || !rule.name.trim() || !rule.instructions.trim() || !rule.time}
+            disabled={
+              writing ||
+              !rule.name.trim() ||
+              !rule.instructions.trim() ||
+              (rule.trigger !== "manual" && !rule.time)
+            }
             onClick={() => void submit(rule)}
           >{gt`Save`}</Button>
         </div>

@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { useLocation } from "@tanstack/react-router";
 import { lazy, Suspense, type ReactNode } from "react";
 import { SidebarInset } from "../../components/ui/sidebar";
+import { environmentCatalog } from "../../connection/catalog";
 import { localEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import { captainsEnabled } from "../forkExtensions";
 import { useForkExtensionGates } from "../serverGates";
@@ -26,9 +27,11 @@ export function CaptainLanding({ fallback }: { fallback: ReactNode }) {
 
 function LocalCaptain({ id, fallback }: { id: string; fallback: ReactNode }) {
   const environmentId = useAtomValue(localEnvironmentIdAtom);
+  const ready = useAtomValue(environmentCatalog.catalogValueAtom, (catalog) => catalog.isReady);
   const gates = useForkExtensionGates(environmentId);
   const loading = <SidebarInset className="h-dvh" aria-busy="true" />;
-  if (!environmentId || !gates.resolved) return gates.failed ? fallback : loading;
+  if (!environmentId) return ready ? fallback : loading;
+  if (!gates.resolved) return gates.failed ? fallback : loading;
   if (!gates.captainsEnabled) return fallback;
   return (
     <Suspense fallback={loading}>

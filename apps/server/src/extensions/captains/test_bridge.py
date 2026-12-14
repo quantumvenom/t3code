@@ -1,6 +1,7 @@
 """Hermes integration checks against a disposable SQLite board, without any workers."""
 from pathlib import Path
 from datetime import datetime, timedelta
+import io
 import json
 import sys
 import tempfile
@@ -206,7 +207,7 @@ class BridgeTest(unittest.TestCase):
         bridge.handle(dict(write, automation=manual))
         bridge.subprocess.run.assert_called_with(
             ["systemctl", "--user", "disable", "--now", "t3-captains.timer"],
-            timeout=8, stdout=bridge.subprocess.DEVNULL)
+            timeout=8, stdout=bridge.subprocess.DEVNULL, stderr=bridge.subprocess.DEVNULL)
         bridge.tick(kb, self.conn, now + timedelta(days=7))
         job = str(uuid.uuid4())
         result = bridge.handle(dict(run, id=job, revision=1))
@@ -218,6 +219,63 @@ class BridgeTest(unittest.TestCase):
             bridge.handle(dict(run, revision=2))
         bridge.handle(dict(action="deleteAutomation", profileId=owner, automationId=rule["id"], revision=2))
         self.assertEqual(bridge.automations(owner), [])
+
+    def test_tick_skips_broken_profiles_and_rules_without_leaking_briefs(self):
+        now = datetime(2026, 12, 14, 9, 5)
+        rule = dict(id=str(uuid.uuid4()), revision=0, name="Check", instructions="Private brief",
+                    trigger="daily", weekday=0, time="09:05", target="assignment", enabled=True)
+        broken = bridge.captain_file("agk-controller", "automations.json")
+        bridge.atomic_write(broken, "Private corrupted file")
+        rules = [dict(rule, time="invalid"), dict(rule, id=str(uuid.uuid4())), rule]
+        bridge.atomic_write(bridge.captain_file("procurement", "automations.json"), json.dumps(rules))
+        (bridge.DIRECTORY / "profiles.json").write_text(json.dumps({"maintenance": None}))
+        create = kb.create_task
+        failed = False
+
+        def fail_once(*args, **kwargs):
+            nonlocal failed
+            if kwargs["idempotency_key"].endswith(":1") and not failed:
+                failed = True
+                raise RuntimeError(kwargs["body"])
+            return create(*args, **kwargs)
+
+        with patch.object(kb, "create_task", side_effect=fail_once), patch("sys.stderr", new=io.StringIO()) as errors:
+            bridge.tick(kb, self.conn, now)
+        self.assertEqual(errors.getvalue().strip(), "Captains scheduler failures: 2 profiles, 2 rules.")
+        job = str(uuid.uuid5(uuid.NAMESPACE_URL, f'{bridge.BOARD}/procurement/{rule["id"]}/{now.date()}'))
+        rows = bridge.stages(self.conn, job)
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[0]["assignee"], "captain-procurement")
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM tasks").fetchone()[0], 3)
+
+    def test_timer_shutdown_warning_preserves_edits_and_retries_when_idle(self):
+        owner = "accounting"
+        rule = dict(id=str(uuid.uuid4()), revision=-1, name="Check", instructions="Private brief",
+                    trigger="daily", weekday=0, time="09:05", target="assignment", enabled=True)
+        write = dict(action="saveAutomation", profileId=owner, automation=rule)
+        bridge.handle(write)
+        command = ["systemctl", "--user", "disable", "--now", "t3-captains.timer"]
+        disabled = dict(rule, revision=0, enabled=False)
+        with patch.object(bridge.subprocess, "run") as run:
+            run.return_value.returncode = 1
+            result = bridge.handle(dict(write, automation=disabled))
+            self.assertIs(result["timerCleanupFailed"], True)
+            self.assertEqual(bridge.automations(owner), [dict(disabled, revision=1)])
+            bridge.tick(kb, self.conn, datetime(2026, 12, 14, 9, 5))
+            self.assertEqual(self.conn.execute("SELECT count(*) FROM tasks").fetchone()[0], 0)
+            run.return_value.returncode = 0
+            result = bridge.handle(dict(write, automation=dict(rule, revision=1, trigger="manual")))
+            self.assertNotIn("timerCleanupFailed", result)
+            manual = dict(action="runAutomation", profileId=owner, automationId=rule["id"],
+                          revision=2, id=self.key)
+            for _ in range(2):
+                self.assertEqual(len(bridge.handle(manual)["jobs"]), 1)
+            run.return_value.returncode = 1
+            result = bridge.handle(dict(action="deleteAutomation", profileId=owner,
+                                        automationId=rule["id"], revision=2))
+            self.assertIs(result["timerCleanupFailed"], True)
+            self.assertEqual(bridge.automations(owner), [])
+            self.assertEqual(sum(call.args[0] == command for call in run.call_args_list), 5)
 
     def test_paging_keeps_old_assignments_and_owner_replies(self):
         bridge.handle(self.start)

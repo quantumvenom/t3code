@@ -23745,7 +23745,6 @@
   "063404cd5a667474": "Profil",
   "cd9971cf649b5497": "S’affiche partout à côté du nom",
   "0ec77918cb78d271": "Alias",
-  "173bbecda2e6d4cb": "Nom court pour les mentions et les autres Captains",
   "1f59ba1b6e997fe0": "Choisissez un alias unique avec des lettres, des chiffres, des tirets ou des traits de soulignement.",
   "5e8486b4fd70d886": "Organisation",
   "4f5d447c4bad663b": "Afficher les mises à jour quand Captains est ouvert.",
@@ -23762,10 +23761,16 @@
     " et son équipe suivent et celles que le Captain garde pour lui"
   ],
   "e7387aa504b8b9bb": "Aucune instruction pour le moment",
-  "6aa6f9745526c78a": ["Dites-le à ", ["name"], " dans le chat et il l’écrira ici"],
   "c41f2bfae55e1835": "Rédiger vous-même",
   "7990e7f8e8200a0f": "Markdown",
   "d361757314668b68": "Créer un Captain",
   "e33c415d35c2e8e9": "Vous pouvez avoir jusqu’à 16 Captains.",
-  "ccf228a104823e66": "Retirer la photo"
+  "ccf228a104823e66": "Retirer la photo",
+  "88677332b01209a5": "Comparez les factures, les bons de commande et les reçus fournis. Signalez les écarts et les données sources manquantes.",
+  "ebcf8797e5b666ee": "Examinez la balance âgée fournie. Résumez les soldes échus par fournisseur et dressez la liste des questions en suspens.",
+  "92d84f20a1a56a14": "Comparez les notes de version fournies du dépôt d’origine aux modifications du fork. Identifiez les conflits, les tests et les étapes de retour en arrière.",
+  "8a0cf0c0826979f4": "Un identifiant court affiché sous le nom du Capitaine.",
+  "f025ae608b9149cb": "Dans le chat, saisissez /agents ou /crew suivi de vos instructions, ou rédigez-les ici.",
+  "56a13e1855cc8370": "Impossible de confirmer l’arrêt du minuteur Ubuntu.",
+  "3d3c0d83303356b5": "Vos modifications ont été enregistrées. Vérifiez t3-captains.timer sous Ubuntu ou réessayez depuis Automatisations."
 }

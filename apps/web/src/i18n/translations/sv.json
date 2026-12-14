@@ -23479,7 +23479,6 @@
   "063404cd5a667474": "Profil",
   "cd9971cf649b5497": "Visas överallt bredvid namnet",
   "0ec77918cb78d271": "Alias",
-  "173bbecda2e6d4cb": "Ett kort namn för omnämnanden och andra Captains",
   "1f59ba1b6e997fe0": "Välj ett unikt alias med bokstäver, siffror, understreck eller bindestreck.",
   "5e8486b4fd70d886": "Organisera",
   "4f5d447c4bad663b": "Visa uppdateringar när Captains är öppet.",
@@ -23496,10 +23495,16 @@
     " och teamet följer och vad din Captain behåller för sig själv"
   ],
   "e7387aa504b8b9bb": "Inga instruktioner än",
-  "6aa6f9745526c78a": ["Berätta för ", ["name"], " i chatten så skrivs det här"],
   "c41f2bfae55e1835": "Skriv själv",
   "7990e7f8e8200a0f": "Markdown",
   "d361757314668b68": "Skapa Captain",
   "e33c415d35c2e8e9": "Du kan ha upp till 16 Captains.",
-  "ccf228a104823e66": "Ta bort bild"
+  "ccf228a104823e66": "Ta bort bild",
+  "88677332b01209a5": "Jämför de bifogade fakturorna, inköpsordrarna och kvittona. Markera avvikelser och uppgifter som saknas i underlaget.",
+  "ebcf8797e5b666ee": "Granska den bifogade åldersanalysen. Sammanfatta förfallna belopp per leverantör och lista obesvarade frågor.",
+  "92d84f20a1a56a14": "Jämför de bifogade versionsanteckningarna från källprojektet med ändringarna i förgreningen. Identifiera konflikter, tester och steg för återställning.",
+  "8a0cf0c0826979f4": "Ett kort alias som visas under kaptenens namn.",
+  "f025ae608b9149cb": "Skriv /agents eller /crew följt av instruktionerna i chatten eller skriv dem här.",
+  "56a13e1855cc8370": "Det gick inte att bekräfta att Ubuntu-timern har stoppats.",
+  "3d3c0d83303356b5": "Ändringarna har sparats. Kontrollera t3-captains.timer i Ubuntu eller försök igen under Automatiseringar."
 }

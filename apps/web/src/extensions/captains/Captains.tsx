@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import type { CaptainConversation, CaptainProfile, EnvironmentId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
@@ -22,14 +23,20 @@ import {
 import { useLayoutEffect, useRef, useState } from "react";
 import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
 import { Button } from "../../components/ui/button";
-import { SidebarInset, SidebarTrigger, useSidebarVisibility } from "../../components/ui/sidebar";
+import {
+  SidebarInset,
+  SidebarTrigger,
+  useMobileSidebarSheetMounted,
+  useSidebarVisibility,
+} from "../../components/ui/sidebar";
 import { Textarea } from "../../components/ui/textarea";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { isElectron } from "../../env";
-import { cn, randomUUID } from "../../lib/utils";
+import { cn } from "../../lib/utils";
 import { CaptainSettings } from "./CaptainSettings";
 import { Gateway, Picture, useLabels, useProfiles } from "./Profiles";
-import { useBoard, type BoardRequest } from "./useBoard";
+import { creatingCaptainAtom } from "./SidebarContent";
+import { useBoard, useDraft, type BoardRequest } from "./useBoard";
 type Entry = CaptainConversation["entries"][number];
 const icons = {
   procurement: ClipboardListIcon,
@@ -79,6 +86,7 @@ function Status({ value }: { value: string }) {
 }
 
 function Exchange({
+  environmentId,
   entry,
   profile,
   request,
@@ -86,6 +94,7 @@ function Exchange({
   online,
   automation,
 }: {
+  environmentId: EnvironmentId;
   entry: Entry;
   profile: CaptainProfile;
   request: BoardRequest;
@@ -95,7 +104,8 @@ function Exchange({
 }) {
   const gt = useGT();
   const labels = useLabels();
-  const [answer, setAnswer] = useState("");
+  const { draft, change, confirm } = useDraft(environmentId, entry.id);
+  const answer = draft?.text ?? "";
   const closed = entry.status === "done" || entry.status === "archived";
   async function cancel() {
     if (await requestConfirmDialog(gt`Cancel assignment?`, { variant: "destructive" }))
@@ -105,7 +115,7 @@ function Exchange({
     if (
       await request({ action: "reply", brief: answer.trim(), id: entry.id, profileId: profile.id })
     )
-      setAnswer("");
+      confirm();
   }
   return (
     <article id={"handoff-" + entry.id} className="space-y-5 py-4">
@@ -183,7 +193,7 @@ function Exchange({
                 aria-label={gt`Reply`}
                 disabled={writing}
                 placeholder={gt`Supply the missing information to resume…`}
-                onChange={(e) => setAnswer(e.currentTarget.value)}
+                onChange={(e) => change(e.currentTarget.value)}
               />
               <Button
                 size="sm"
@@ -199,12 +209,14 @@ function Exchange({
 }
 
 function Composer({
+  environmentId,
   profile,
   chat,
   online,
   writing,
   request,
 }: {
+  environmentId: EnvironmentId;
   profile: CaptainProfile;
   chat: CaptainConversation | null;
   online: boolean;
@@ -212,10 +224,9 @@ function Composer({
   request: BoardRequest;
 }) {
   const gt = useGT();
-  const [draft, setDraft] = useState("");
+  const { draft, change, confirm } = useDraft(environmentId, profile.id);
   const [saved, setSaved] = useState<string | null>(null);
-  const requestId = useRef<string | null>(null);
-  const value = draft.trim();
+  const value = draft?.text.trim() ?? "";
   const command = /^\/(agents|crew)(?:\.md)?(?:\s+|$)/i.exec(value);
   const file = command?.[1]?.toLowerCase() === "agents" ? "AGENTS.md" : "CREW.md";
   const instruction = chat?.instructions[file];
@@ -223,14 +234,8 @@ function Composer({
   const text = instruction?.text ? instruction.text + "\n\n" + addition : addition;
   const enabled =
     !!chat && !writing && (command ? !!addition && text.length <= 8000 : online && !!value);
-  function change(next: string) {
-    requestId.current = null;
-    setSaved(null);
-    setDraft(next);
-  }
   async function send() {
-    if (!enabled) return;
-    if (!requestId.current) requestId.current = randomUUID();
+    if (!enabled || !draft) return;
     const ok =
       command && instruction
         ? await request({
@@ -242,14 +247,14 @@ function Composer({
           })
         : await request({
             action: "start",
-            id: requestId.current,
+            id: draft.requestId(),
             brief: value,
             profileId: profile.id,
             role: profile.role,
             revision: profile.revision,
           });
     if (ok) {
-      change("");
+      confirm();
       if (command) setSaved(file);
     }
   }
@@ -275,10 +280,13 @@ function Composer({
           aria-label={placeholder}
           placeholder={placeholder}
           maxLength={6000}
-          value={draft}
+          value={draft?.text ?? ""}
           disabled={writing}
           className="field-sizing-content max-h-48 min-h-8 min-w-0 flex-1 resize-none px-2 py-1.5 text-sm outline-none placeholder:text-muted-foreground"
-          onChange={(e) => change(e.currentTarget.value)}
+          onChange={(e) => {
+            setSaved(null);
+            change(e.currentTarget.value);
+          }}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault();
@@ -310,17 +318,19 @@ export default function Captains({
   const gt = useGT();
   const navigate = useNavigate();
   const sidebarVisible = useSidebarVisibility();
+  const covered = useMobileSidebarSheetMounted();
+  const creating = useAtomValue(creatingCaptainAtom(environmentId));
+  const [settings, setSettings] = useState(false);
   const { board, failed, writing, request, refresh, before } = useBoard(
     environmentId,
-    true,
-    true,
+    !covered,
+    !settings && !creating,
     profileId,
   );
   const profiles = useProfiles(board);
   const profile = profiles.find((p) => p.id === profileId);
   const chat = board?.conversation ?? null;
   const entries = chat?.entries ?? [];
-  const [settings, setSettings] = useState(false);
   const [crew, setCrew] = useState(false);
   const viewport = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
@@ -446,6 +456,7 @@ export default function Captains({
                 {entries.map((entry) => (
                   <Exchange
                     key={entry.id}
+                    environmentId={environmentId}
                     profile={profile}
                     entry={entry}
                     automation={chat?.automations.find((a) => a.id === entry.thread)?.name}
@@ -467,6 +478,7 @@ export default function Captains({
               </div>
             )}
             <Composer
+              environmentId={environmentId}
               profile={profile}
               chat={chat}
               writing={writing}
@@ -531,6 +543,7 @@ export default function Captains({
       )}
       {settings && profile && board && chat && (
         <CaptainSettings
+          environmentId={environmentId}
           initial={profile}
           board={board}
           request={request}

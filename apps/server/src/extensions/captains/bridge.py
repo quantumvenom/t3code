@@ -157,12 +157,22 @@ def save_instruction(key, req):
     atomic_write(captain_file(key, name), check_text(req["text"], 8000))
 
 
-def profiles():
+def profile_records():
     path = DIRECTORY / "profiles.json"
     saved = json.loads(path.read_text()) if path.is_file() else {}
     workers = {key: dict(id=key, name=name, role=role, revision=0, avatar=None, skills=[])
                for key, (name, role) in DEFAULTS.items()}
-    return {k: {**PREFERENCES, **p} for k, p in {**workers, **saved}.items()}
+    return {**workers, **saved}
+
+
+def read_profile(key, record):
+    if record["id"] != key or record["role"] not in SPECIALISTS:
+        raise ValueError("Invalid Captain")
+    return {**PREFERENCES, **record}
+
+
+def profiles():
+    return {key: read_profile(key, record) for key, record in profile_records().items()}
 
 
 def worker_name(worker):
@@ -189,11 +199,8 @@ def remove_profile(conn, key, revision):
         AND t.status NOT IN ('done','archived') LIMIT 1""",
         (SOURCE, "captain-" + key, "captain-" + key + "-as-*")).fetchone():
         raise ValueError("Unfinished assignments")
-    scheduled = has_schedule(automations(key))
     del workers[key]
     atomic_write(DIRECTORY / "profiles.json", json.dumps(workers))
-    if scheduled:
-        stop_idle_timer()
 
 
 def sources(role):
@@ -272,7 +279,7 @@ def validate_automation(rule):
     return rule
 
 
-def automations(key):
+def automation_records(key):
     path = captain_file(key, "automations.json")
     if not path.exists():
         return []
@@ -281,7 +288,11 @@ def automations(key):
     rules = json.loads(path.read_text())
     if not isinstance(rules, list) or len(rules) > 12:
         raise ValueError("Invalid automation list")
-    return [validate_automation(r) for r in rules]
+    return rules
+
+
+def automations(key):
+    return [validate_automation(r) for r in automation_records(key)]
 
 
 def find_rule(rules, key, revision):
@@ -296,14 +307,19 @@ def has_schedule(rules):
 
 
 def stop_idle_timer():
-    if not any(has_schedule(automations(key)) for key in profiles()):
-        subprocess.run(["systemctl", "--user", "disable", "--now", "t3-captains.timer"],
-                       timeout=8, stdout=subprocess.DEVNULL)
+    try:
+        if any(has_schedule(automations(key)) for key in profiles()):
+            return True
+        result = subprocess.run(["systemctl", "--user", "disable", "--now", "t3-captains.timer"],
+                                timeout=8, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return result.returncode == 0
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
+        # A committed edit must still reach the client if cleanup cannot be confirmed.
+        return False
 
 
 def edit_rule(key, req):
     rules = automations(key)
-    scheduled = has_schedule(rules)
     new = validate_automation(req["automation"]) if req["action"] == "saveAutomation" else None
     old = find_rule(rules, new["id"] if new else req["automationId"], (new or req)["revision"])
     if old:
@@ -316,8 +332,6 @@ def edit_rule(key, req):
                            timeout=8, check=True, stdout=subprocess.DEVNULL)
         rules.append(dict(new, revision=new["revision"] + 1))
     atomic_write(captain_file(key, "automations.json"), json.dumps(rules))
-    if scheduled and not has_schedule(rules):
-        stop_idle_timer()
 
 
 def history(conn, key, thread):
@@ -340,12 +354,10 @@ def history(conn, key, thread):
     return "\n".join(json.dumps(dict(row), ensure_ascii=False) for row in reversed(rows))
 
 
-def enqueue(kb, conn, key, role, brief, worker_id, revision, thread="chat"):
+def enqueue(kb, conn, key, role, brief, worker, revision, thread="chat"):
     if role not in SPECIALISTS or not check_text(brief, 6000).strip():
         raise ValueError("Invalid brief")
-    worker = profiles().get(worker_id)
-    if not worker:
-        raise ValueError("Unknown profile")
+    worker_id = worker["id"]
     assignee = worker_name(worker)
     # One commit exposes the entire graph, its context and its crew instructions.
     with kb.write_txn(conn):
@@ -386,21 +398,40 @@ def run_rule(kb, conn, worker, rule, job):
         raise ValueError("Unavailable automation")
     thread = rule["id"] if rule["target"] == "standing" else "assignment"
     enqueue(kb, conn, job, worker["role"], rule["instructions"].strip(),
-            worker["id"], worker["revision"], thread)
+            worker, worker["revision"], thread)
 
 
 def tick(kb, conn, now):
-    for worker in profiles().values():
-        for rule in automations(worker["id"]):
-            if (not rule["enabled"] or rule["trigger"] == "manual" or
-                    rule["time"] != now.strftime("%H:%M") or
-                    (rule["trigger"] == "weekly" and rule["weekday"] != now.weekday())):
-                continue
-            # A restarted timer or repeated DST hour must not duplicate work.
-            slot = f'{BOARD}/{worker["id"]}/{rule["id"]}/{now.date()}'
-            job = str(uuid.uuid5(uuid.NAMESPACE_URL, slot))
-            if not conn.execute("SELECT 1 FROM tasks WHERE idempotency_key=?", (job + ":0",)).fetchone():
-                run_rule(kb, conn, worker, rule, job)
+    failed_profiles = failed_rules = 0
+    try:
+        records = profile_records()
+    except Exception:
+        print("Captains scheduler could not read the profile list.", file=sys.stderr)
+        return
+    for key, record in records.items():
+        try:
+            worker = read_profile(key, record)
+            rules = automation_records(key)
+        except Exception:
+            failed_profiles += 1
+            continue
+        for rule in rules:
+            try:
+                validate_automation(rule)
+                if (not rule["enabled"] or rule["trigger"] == "manual" or
+                        rule["time"] != now.strftime("%H:%M") or
+                        (rule["trigger"] == "weekly" and rule["weekday"] != now.weekday())):
+                    continue
+                # A restarted timer or repeated DST hour must not duplicate work.
+                slot = f'{BOARD}/{key}/{rule["id"]}/{now.date()}'
+                job = str(uuid.uuid5(uuid.NAMESPACE_URL, slot))
+                if not conn.execute("SELECT 1 FROM tasks WHERE idempotency_key=?", (job + ":0",)).fetchone():
+                    run_rule(kb, conn, worker, rule, job)
+            except Exception:
+                failed_rules += 1
+    if failed_profiles or failed_rules:
+        print(f"Captains scheduler failures: {failed_profiles} profiles, {failed_rules} rules.",
+              file=sys.stderr)
 
 
 def stages(conn, key):
@@ -526,7 +557,7 @@ def handle(req, *, clock=None):
             run_rule(kb, conn, profiles()[profile_id], rule, key)
         elif action == "start" and online:
             profile_id = req.get("profileId", req["role"])
-            enqueue(kb, conn, key, req["role"], req["brief"].strip(), profile_id, req.get("revision"))
+            enqueue(kb, conn, key, req["role"], req["brief"].strip(), profiles()[profile_id], req.get("revision"))
         elif action in ("reply", "cancel"):
             rows = stages(conn, key)
             if not rows:
@@ -550,7 +581,12 @@ def handle(req, *, clock=None):
                     raise RuntimeError("Stage changed")
         else:
             raise ValueError("Unavailable action")
-        return snapshot(conn, online, key, profile_id)
+        reconcile = action in ("saveAutomation", "deleteAutomation", "runAutomation", "removeProfile")
+        cleanup_failed = reconcile and not stop_idle_timer()
+        result = snapshot(conn, online, key, profile_id)
+        if cleanup_failed:
+            result["timerCleanupFailed"] = True
+        return result
 
 
 if __name__ == "__main__":

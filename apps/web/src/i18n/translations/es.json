@@ -23638,7 +23638,6 @@
   "063404cd5a667474": "Perfil",
   "cd9971cf649b5497": "Se muestra junto a su nombre en todas partes",
   "0ec77918cb78d271": "Alias",
-  "173bbecda2e6d4cb": "Nombre corto para menciones y otros Captains",
   "1f59ba1b6e997fe0": "Elige un alias único con letras, números, guiones o guiones bajos.",
   "5e8486b4fd70d886": "Organizar",
   "4f5d447c4bad663b": "Mostrar novedades mientras Captains esté abierto.",
@@ -23651,10 +23650,16 @@
   "814f92008ebdc2ed": "Solo asesoramiento. El equipo usa Kanban para leer encargos, hacer preguntas e informar de resultados. No puede enviar, publicar, pagar ni fusionar cambios.",
   "19eb9dc58837349f": ["Lo que siguen ", ["name"], " y su equipo y lo que se reserva el Captain"],
   "e7387aa504b8b9bb": "Aún no hay instrucciones",
-  "6aa6f9745526c78a": ["Díselo a ", ["name"], " en el chat y lo escribirá aquí"],
   "c41f2bfae55e1835": "Escribirlas manualmente",
   "7990e7f8e8200a0f": "Markdown",
   "d361757314668b68": "Crear Captain",
   "e33c415d35c2e8e9": "Puedes tener hasta 16 Captains.",
-  "ccf228a104823e66": "Quitar foto"
+  "ccf228a104823e66": "Quitar foto",
+  "88677332b01209a5": "Compara las facturas, los pedidos y los recibos proporcionados. Señala las discrepancias y los datos de origen que faltan.",
+  "ebcf8797e5b666ee": "Revisa el informe de antigüedad de saldos proporcionado. Resume los saldos vencidos por proveedor y enumera las cuestiones pendientes.",
+  "92d84f20a1a56a14": "Compara las notas de versión proporcionadas del repositorio original con los cambios del fork. Identifica los conflictos, las pruebas y los pasos para revertir los cambios.",
+  "8a0cf0c0826979f4": "Un alias breve que se muestra debajo del nombre del Capitán.",
+  "f025ae608b9149cb": "Escribe /agents o /crew seguido de las instrucciones en el chat, o escríbelas aquí.",
+  "56a13e1855cc8370": "No se pudo confirmar que se detuviera el temporizador de Ubuntu.",
+  "3d3c0d83303356b5": "Se guardaron los cambios. Comprueba t3-captains.timer en Ubuntu o vuelve a intentarlo desde Automatizaciones."
 }

@@ -2,12 +2,47 @@ import { useAtomValue } from "@effect/atom-react";
 import type { CaptainBoard, CaptainRequest, EnvironmentId } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { useGT } from "gt-react";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { toastManager } from "../../components/ui/toast";
+import { randomUUID } from "../../lib/utils";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { requestCaptains } from "./commands";
 
-const summaries = Atom.family((_id: EnvironmentId) => Atom.make<CaptainBoard | null>(null));
+const versions = new Map<EnvironmentId, number>();
+function nextVersion(environmentId: EnvironmentId) {
+  const version = (versions.get(environmentId) ?? 0) + 1;
+  versions.set(environmentId, version);
+  return version;
+}
+
+const summaries = Atom.family((_id: EnvironmentId) =>
+  Atom.make<{ version: number; board: CaptainBoard } | null>(null),
+);
+
+function createDraft(text: string) {
+  let id: string | undefined;
+  return { text, requestId: () => (id ??= randomUUID()) };
+}
+
+// Profile IDs and assignment UUIDs have disjoint formats. Keep only nonempty drafts.
+const drafts = Atom.family((_id: EnvironmentId) =>
+  Atom.make<ReadonlyMap<string, ReturnType<typeof createDraft>>>(new Map()).pipe(Atom.keepAlive),
+);
+
+export function useDraft(environmentId: EnvironmentId, key: string) {
+  const atom = drafts(environmentId);
+  const draft = useAtomValue(atom, (values) => values.get(key));
+  function change(text: string) {
+    const next = new Map(appAtomRegistry.get(atom));
+    if (text) next.set(key, createDraft(text));
+    else next.delete(key);
+    appAtomRegistry.set(atom, next);
+  }
+  function confirm() {
+    if (draft && appAtomRegistry.get(atom).get(key) === draft) change("");
+  }
+  return { draft, change, confirm };
+}
 
 export function useBoard(
   environmentId: EnvironmentId,
@@ -18,7 +53,16 @@ export function useBoard(
   const gt = useGT();
   const summary = useAtomValue(summaries(environmentId));
   const [snapshot, setSnapshot] = useState<CaptainBoard | null>(null);
-  const board = profileId ? snapshot : summary;
+  const board = profileId ? snapshot : (summary?.board ?? null);
+  const editing = useAtomValue(
+    drafts(environmentId),
+    (values) =>
+      !!profileId &&
+      (values.has(profileId) ||
+        !!snapshot?.conversation?.entries.some(
+          (entry) => entry.status === "blocked" && values.has(entry.id),
+        )),
+  );
   const [writing, setWriting] = useState(false);
   const [failed, setFailed] = useState(false);
   const [before, setBefore] = useState<string>();
@@ -26,14 +70,24 @@ export function useBoard(
   const busy = useRef<"read" | "write" | null>(null);
   const checked = useRef(0);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retire pending reads before a different view can publish its board.
+  useLayoutEffect(
+    () => () => {
+      sequence.current = 0;
+      busy.current = null;
+    },
+    [],
+  );
+
   async function request(input: CaptainRequest) {
     const read = input.action === "list";
     if (busy.current === "write" || (busy.current && read)) return false;
-    const version = ++sequence.current;
+    const version = nextVersion(environmentId);
+    sequence.current = version;
     busy.current = read ? "read" : "write";
     if (!read) setWriting(true);
     const next = await requestCaptains(environmentId, input).catch(() => null);
-    if (version !== sequence.current) return false;
+    if (version !== sequence.current) return !read && !!next;
     busy.current = null;
     setWriting(false);
     setFailed(!next);
@@ -43,8 +97,20 @@ export function useBoard(
       setSnapshot(next);
       setBefore(input.action === "list" ? input.before : undefined);
     }
+    if (next.timerCleanupFailed) {
+      toastManager.add({
+        type: "warning",
+        title: gt`Couldn’t confirm the Ubuntu timer stopped.`,
+        description: gt`Your changes were saved. Check t3-captains.timer in Ubuntu or retry from Automations.`,
+      });
+    }
+    const shared = summaries(environmentId);
+    if (version < (appAtomRegistry.get(shared)?.version ?? 0)) return true;
     if (!profileId || !read || next.conversation?.profileId === profileId) {
-      appAtomRegistry.set(summaries(environmentId), { ...next, conversation: null, detail: null });
+      appAtomRegistry.set(shared, {
+        version,
+        board: { ...next, conversation: null, detail: null },
+      });
     }
     if (read && board && !document.hidden) {
       const changed = next.jobs.find(
@@ -77,11 +143,12 @@ export function useBoard(
         (!profileId || profileId === job.profileId) &&
         ["ready", "running", "todo", "review", "scheduled"].includes(job.status),
     );
-  const shouldPoll = visible && poll && !failed && !writing && active;
+  const shouldPoll = visible && poll && !editing && !failed && !writing && active;
   const reload = useEffectEvent((force: boolean) => {
     if (
       !document.hidden &&
       visible &&
+      (!force || shouldPoll) &&
       (force || !checked.current || Date.now() - checked.current >= 15000)
     )
       void refresh(before);

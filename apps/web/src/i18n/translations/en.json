@@ -23338,7 +23338,6 @@
   "063404cd5a667474": "Profile",
   "cd9971cf649b5497": "Shown next to its name everywhere",
   "0ec77918cb78d271": "Alias",
-  "173bbecda2e6d4cb": "A short name for mentions and other Captains",
   "1f59ba1b6e997fe0": "Choose a unique alias using letters, numbers, underscores or hyphens.",
   "5e8486b4fd70d886": "Organize",
   "4f5d447c4bad663b": "Show updates while Captains is open.",
@@ -23351,10 +23350,16 @@
   "814f92008ebdc2ed": "Advisory only. Workers use Kanban to read briefs, ask questions and report findings. They cannot send, post, pay or merge.",
   "19eb9dc58837349f": ["What ", ["name"], " and its crew follow, and what it keeps for itself"],
   "e7387aa504b8b9bb": "No instructions yet",
-  "6aa6f9745526c78a": ["Tell ", ["name"], " in the chat, and it writes it here"],
   "c41f2bfae55e1835": "Write it yourself",
   "7990e7f8e8200a0f": "Markdown",
   "d361757314668b68": "Create Captain",
   "e33c415d35c2e8e9": "You can have up to 16 Captains.",
-  "ccf228a104823e66": "Remove picture"
+  "ccf228a104823e66": "Remove picture",
+  "88677332b01209a5": "Compare the supplied invoices, POs and receipts. Flag discrepancies and missing source data.",
+  "ebcf8797e5b666ee": "Review the supplied aging report. Summarize overdue balances by vendor and list unresolved questions.",
+  "92d84f20a1a56a14": "Review supplied upstream release notes against the fork changes. Identify conflicts, tests and rollback steps.",
+  "8a0cf0c0826979f4": "A short handle shown below the Captain’s name.",
+  "f025ae608b9149cb": "Type /agents or /crew followed by instructions in chat, or write them here.",
+  "56a13e1855cc8370": "Couldn’t confirm the Ubuntu timer stopped.",
+  "3d3c0d83303356b5": "Your changes were saved. Check t3-captains.timer in Ubuntu or retry from Automations."
 }

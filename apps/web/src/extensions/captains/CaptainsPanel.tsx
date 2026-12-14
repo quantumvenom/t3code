@@ -33,7 +33,7 @@ export default function CaptainsPanel({
   const { board, request, refresh, writing, failed } = useBoard(
     environmentId,
     open && sidebarVisible,
-    landing && !selected,
+    landing && !selected && !creating,
   );
   const profiles = useProfiles(board);
   const labels = useLabels();
@@ -87,6 +87,7 @@ export default function CaptainsPanel({
       )}
       {creating && open && board && (
         <CaptainSettings
+          environmentId={environmentId}
           board={board}
           initial={null}
           onClose={onClose}

@@ -4,6 +4,7 @@ import type {
   CaptainBoard,
   CaptainProfile,
   CaptainRequest,
+  EnvironmentId,
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { BotIcon, FileTextIcon, MonitorIcon, Settings2Icon } from "lucide-react";
@@ -26,6 +27,7 @@ type Tab = "general" | "instructions" | "automations" | "environment";
 const files = ["AGENTS.md", "CREW.md"] as const;
 
 export function CaptainSettings({
+  environmentId,
   initial,
   board,
   onClose,
@@ -34,6 +36,7 @@ export function CaptainSettings({
   request,
   writing,
 }: {
+  environmentId: EnvironmentId;
   initial: CaptainProfile | null;
   board: CaptainBoard;
   onClose: () => void;
@@ -241,7 +244,7 @@ export function CaptainSettings({
                       <div className="flex flex-wrap items-center justify-between gap-2 p-4">
                         <div>
                           <label htmlFor="captain-alias">{gt`Alias`}</label>
-                          <p className="text-xs text-muted-foreground">{gt`A short name for mentions and other Captains`}</p>
+                          <p className="text-xs text-muted-foreground">{gt`A short handle shown below the Captain’s name.`}</p>
                         </div>
                         <div className="w-48">
                           <Input
@@ -411,7 +414,7 @@ export function CaptainSettings({
                       <div className="flex flex-1 flex-col items-center justify-center gap-2 p-5 text-center">
                         <FileTextIcon className="mb-2 size-12 stroke-1 text-muted-foreground/50" />
                         <h3 className="font-medium">{gt`No instructions yet`}</h3>
-                        <p className="text-sm text-muted-foreground">{gt`Tell ${{ name: display }} in the chat, and it writes it here`}</p>
+                        <p className="text-sm text-muted-foreground">{gt`Type /agents or /crew followed by instructions in chat, or write them here.`}</p>
                         <Button
                           variant="outline"
                           size="sm"
@@ -450,6 +453,7 @@ export function CaptainSettings({
               )}
               {tab === "automations" && chat && (
                 <Automations
+                  environmentId={environmentId}
                   chat={chat}
                   online={board.online}
                   rule={rule}

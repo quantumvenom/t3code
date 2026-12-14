@@ -6,6 +6,8 @@ import {
   threadWithHistory,
 } from "./environment.testkit";
 import "~/index.css";
+import { RegistryContext } from "@effect/atom-react";
+import { AtomRegistry } from "effect/reactivity";
 import {
   EnvironmentId,
   ThreadId,
@@ -16,8 +18,10 @@ import { PROCUREMENT_ORCHESTRATOR } from "@t3tools/shared/extensions/prompt-modi
 import { applyPreset } from "@t3tools/shared/extensions/prompt-modifiers/applyPreset";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
-import { fakeTimers, render } from "../../test/render";
-import { SidebarProvider, SidebarTrigger } from "../components/ui/sidebar";
+import { act, fakeTimers, render } from "../../test/render";
+import { Sidebar, SidebarProvider, SidebarTrigger } from "../components/ui/sidebar";
+import { toastManager } from "../components/ui/toast";
+import { environmentCatalog } from "../connection/catalog";
 import { useRightPanelStore, migratePersistedRightPanelState } from "../rightPanelStore";
 import { createMemoryHistory } from "@tanstack/react-router";
 import { AppRoot } from "../AppRoot";
@@ -29,6 +33,10 @@ import { AppAtomRegistryProvider } from "../rpc/atomRegistry";
 import { tracesSurfaceEnabled, promptModifiersEnabled, captainsEnabled } from "./forkExtensions";
 import { readForkExtensionGates } from "./serverGates";
 import { SidebarContent } from "./captains/SidebarContent";
+import { Automations } from "./captains/Automations";
+import { CaptainLanding } from "./captains/CaptainLanding";
+import Captains from "./captains/Captains";
+import { useBoard } from "./captains/useBoard";
 import { openTraces, tracesLauncherActions } from "./traces-surface";
 import { recordTracesGate } from "./gateState";
 import { tracesKeybindings, tracesCommandOptions } from "./traces-surface/keybindings";
@@ -321,6 +329,313 @@ const exampleBoard: CaptainBoard = {
   },
 };
 
+function chatBoard(
+  profileId = "agk-controller",
+  status: "running" | "blocked" | "done" = "running",
+): CaptainBoard {
+  const empty = { text: "", version: "a".repeat(64) };
+  const procurement = profileId === "procurement";
+  const job = {
+    id: procurement
+      ? "22222222-2222-3333-4444-555555555555"
+      : "11111111-2222-3333-4444-555555555555",
+    role: procurement ? ("procurement" as const) : ("accounting" as const),
+    profileId,
+    title: "Verify vendor invoice",
+    status,
+    created: 1797118758,
+  };
+  return {
+    ...exampleBoard,
+    profiles: [
+      ...exampleBoard.profiles,
+      { ...exampleBoard.profiles[0]!, id: "procurement", name: "Procurement", role: "procurement" },
+    ],
+    jobs: [job],
+    conversation: {
+      profileId,
+      workspace: "/workspaces",
+      instructions: { "AGENTS.md": empty, "CREW.md": empty },
+      automations: [],
+      older: false,
+      entries: [
+        {
+          id: job.id,
+          created: job.created,
+          brief: job.title,
+          status,
+          thread: "chat",
+          replies: [],
+          steps: [
+            { role: job.role, status, message: status === "blocked" ? "Which receipt?" : null },
+            { role: "review", status: "todo", message: null },
+            { role: "operations", status: "todo", message: null },
+          ],
+        },
+      ],
+    },
+  };
+}
+
+it("falls back from a Captain deep link when discovery finishes without a local environment", async () => {
+  if (!captainsEnabled) return;
+  const landing = (isReady: boolean) => (
+    <RegistryContext.Provider
+      value={AtomRegistry.make({
+        initialValues: [[environmentCatalog.catalogValueAtom, { isReady, entries: new Map() }]],
+      })}
+    >
+      <CaptainLanding fallback={<span>Normal landing</span>} />
+    </RegistryContext.Provider>
+  );
+  await using screen = await render(landing(false), { router: "/#captain/agk-controller" });
+  await expect.element(screen.getByRole("main")).toHaveAttribute("aria-busy", "true");
+  await screen.rerender(landing(true));
+  await expect.element(screen.getByText("Normal landing")).toBeVisible();
+});
+
+it("keeps unsent messages and blocked replies separate across Captain switches until confirmed", async () => {
+  if (!captainsEnabled) return;
+  using _environment = installFakeEnvironment([threadWithHistory("thread", 1)]);
+  let fail = true;
+  using transport = boardTransport(async (input) => {
+    if (input.action === "start" && fail) {
+      fail = false;
+      throw new Error("Lost send response");
+    }
+    return chatBoard("profileId" in input ? input.profileId : undefined, "blocked");
+  });
+  await using screen = await mountThread();
+  await screen.getByRole("button", { name: "Captains", exact: true }).click();
+  const visit = async (name: string) => {
+    await screen.getByRole("button", { name, exact: true }).click();
+    await expect.element(screen.getByRole("heading", { name, exact: true })).toBeVisible();
+    await expect.element(screen.getByLabelText("Reply", { exact: true })).toBeVisible();
+  };
+  const agk = screen.getByLabelText("Message AGK Controller");
+  const procurement = screen.getByLabelText("Message Procurement");
+  const reply = screen.getByLabelText("Reply", { exact: true });
+  await visit("AGK Controller");
+  await agk.fill("Reconcile payment");
+  await reply.fill("Receipt A");
+  const send = screen.getByRole("button", { name: "Send message", exact: true });
+  await send.click();
+  await expect.element(screen.getByText(/Couldn’t reach Captains/)).toBeVisible();
+  await visit("Procurement");
+  await expect.element(procurement).toHaveValue("");
+  await expect.element(reply).toHaveValue("");
+  await procurement.fill("Check order");
+  await reply.fill("Receipt B");
+  await visit("AGK Controller");
+  await expect.element(agk).toHaveValue("Reconcile payment");
+  await expect.element(reply).toHaveValue("Receipt A");
+  await send.click();
+  await expect.element(agk).toHaveValue("");
+  const sends = transport.calls.filter((input) => input.action === "start");
+  expect(sends).toHaveLength(2);
+  expect(sends[1]?.id).toBe(sends[0]?.id);
+  await expect.element(reply).toHaveValue("Receipt A");
+  await screen.getByRole("button", { name: "Reply and resume" }).click();
+  await expect.element(reply).toHaveValue("");
+  await visit("Procurement");
+  await expect.element(procurement).toHaveValue("Check order");
+  await expect.element(reply).toHaveValue("Receipt B");
+  await procurement.fill("");
+  await reply.fill("");
+  await visit("AGK Controller");
+  await expect.element(agk).toHaveValue("");
+  await expect.element(reply).toHaveValue("");
+});
+
+it("pauses real Captain chat polling in Settings, while drafting and while hidden, then resumes", async () => {
+  if (!captainsEnabled) return;
+  using _environment = installFakeEnvironment([]);
+  using transport = boardTransport(async () => chatBoard());
+  using hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  using _timers = fakeTimers({ shouldAdvanceTime: true });
+  await using screen = await renderConnected(
+    <SidebarProvider defaultOpen={false}>
+      <Sidebar>
+        <SidebarTrigger aria-label="Close mobile sidebar" />
+      </Sidebar>
+      <Captains environmentId={ENVIRONMENT_ID} profileId="agk-controller" />
+    </SidebarProvider>,
+  );
+  await expect.element(screen.getByText("Hermes online")).toBeVisible();
+  await screen.getByRole("button", { name: "Settings", exact: true }).first().click();
+  const dialog = page.getByRole("dialog");
+  await expect.element(dialog).toBeVisible();
+  await vi.advanceTimersByTimeAsync(25_000);
+  expect(transport.calls).toHaveLength(1);
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await expect.element(dialog).not.toBeInTheDocument();
+  await vi.advanceTimersByTimeAsync(10_500);
+  await vi.waitFor(() => expect(transport.calls).toHaveLength(2));
+  const composer = screen.getByLabelText("Message AGK Controller");
+  await composer.fill("Draft");
+  await vi.advanceTimersByTimeAsync(25_000);
+  expect(transport.calls).toHaveLength(2);
+  await composer.fill("");
+  hidden.mockReturnValue(true);
+  document.dispatchEvent(new Event("visibilitychange"));
+  await vi.advanceTimersByTimeAsync(25_000);
+  expect(transport.calls).toHaveLength(2);
+  hidden.mockReturnValue(false);
+  document.dispatchEvent(new Event("visibilitychange"));
+  await vi.waitFor(() => expect(transport.calls).toHaveLength(3));
+  await page.viewport(390, 820);
+  await screen.getByRole("button", { name: "Toggle Sidebar" }).click();
+  const close = page.getByRole("button", { name: "Close mobile sidebar" });
+  await expect.element(close).toBeVisible();
+  await vi.advanceTimersByTimeAsync(25_000);
+  expect(transport.calls).toHaveLength(3);
+  await close.click();
+  await expect.element(screen.getByRole("button", { name: "Toggle Sidebar" })).toBeVisible();
+  await vi.waitFor(() => expect(transport.calls).toHaveLength(4));
+  await vi.advanceTimersByTimeAsync(10_500);
+  await vi.waitFor(() => expect(transport.calls).toHaveLength(5));
+  await page.viewport(1440, 900);
+  expect(
+    transport.calls.every(
+      (input) => input.action === "list" && input.profileId === "agk-controller",
+    ),
+  ).toBe(true);
+});
+
+it("orders overlapping sidebar and chat reads and discards a completion after chat unmount", async () => {
+  if (!captainsEnabled) return;
+  using _environment = installFakeEnvironment([]);
+  const first = Promise.withResolvers<CaptainBoard>();
+  const last = Promise.withResolvers<CaptainBoard>();
+  const responses = [first.promise, Promise.resolve(chatBoard()), last.promise];
+  using transport = boardTransport(async () => responses.shift()!);
+  using notifications = vi.spyOn(toastManager, "add");
+  const requests: Promise<boolean>[] = [];
+  function Reader({ profileId }: { profileId?: string }) {
+    const { board, refresh } = useBoard(ENVIRONMENT_ID, false, false, profileId);
+    return (
+      <button type="button" onClick={() => requests.push(refresh())}>
+        {profileId ?? "Sidebar"} {board?.jobs[0]?.status}
+      </button>
+    );
+  }
+  const readers = (open: boolean) => (
+    <>
+      <Reader />
+      {open && <Reader profileId="agk-controller" />}
+    </>
+  );
+  await using screen = await renderConnected(readers(true));
+  const sidebar = screen.getByRole("button", { name: /^Sidebar/ });
+  const chat = screen.getByRole("button", { name: /^agk-controller/ });
+  await sidebar.click();
+  await vi.waitFor(() => expect(transport.calls).toHaveLength(1));
+  await chat.click();
+  await expect.element(sidebar).toHaveTextContent("Sidebar running");
+  await expect.element(chat).toHaveTextContent("agk-controller running");
+  await act(async () => {
+    first.resolve(chatBoard("agk-controller", "blocked"));
+    await requests[0];
+  });
+  await expect.element(sidebar).toHaveTextContent("Sidebar running");
+  await chat.click();
+  await vi.waitFor(() => expect(transport.calls).toHaveLength(3));
+  await screen.rerender(readers(false));
+  await act(async () => {
+    last.resolve(chatBoard("agk-controller", "done"));
+    await requests[2];
+  });
+  await expect.element(sidebar).toHaveTextContent("Sidebar running");
+  expect(notifications).not.toHaveBeenCalled();
+});
+
+it("reuses a manual automation ID after a lost response until the run is confirmed", async () => {
+  if (!captainsEnabled) return;
+  using _environment = installFakeEnvironment([]);
+  const board = chatBoard("agk-controller", "done");
+  const runs: string[] = [];
+  using _transport = boardTransport(async (input) => {
+    if (input.action === "runAutomation") {
+      runs.push(input.id);
+      if (runs.length === 1) throw new Error("Lost run response");
+    }
+    return {
+      ...board,
+      conversation: {
+        ...board.conversation!,
+        automations: [
+          {
+            id: "33333333-2222-3333-4444-555555555555",
+            revision: 0,
+            name: "Review",
+            instructions: "Review order",
+            trigger: "manual",
+            enabled: true,
+            weekday: 0,
+            time: "09:00",
+            target: "standing",
+          },
+        ],
+      },
+    };
+  });
+  await using screen = await renderConnected(
+    <SidebarProvider>
+      <Captains environmentId={ENVIRONMENT_ID} profileId="agk-controller" />
+    </SidebarProvider>,
+  );
+  const dialog = page.getByRole("dialog");
+  async function run() {
+    await screen.getByRole("button", { name: "Settings", exact: true }).first().click();
+    await dialog.getByRole("button", { name: "Automations" }).click();
+    await dialog.getByRole("button", { name: "Run now" }).click();
+  }
+  await run();
+  await expect.element(dialog.getByRole("alert")).toBeVisible();
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await expect.element(dialog).not.toBeInTheDocument();
+  await run();
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(runs).toHaveLength(2);
+  expect(runs[1]).toBe(runs[0]);
+  await run();
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(runs).toHaveLength(3);
+  expect(runs[2]).not.toBe(runs[0]);
+});
+
+it("prefills all three automation briefs in the selected language", async () => {
+  if (!captainsEnabled) return;
+  const briefs: string[] = [];
+  await using screen = await render(
+    <Automations
+      environmentId={ENVIRONMENT_ID}
+      chat={chatBoard().conversation!}
+      online
+      rule={null}
+      setRule={(rule) => {
+        if (rule) briefs.push(rule.instructions);
+      }}
+      save={async () => false}
+      writing={false}
+      onRun={() => {}}
+    />,
+    { locale: "de" },
+  );
+  for (const name of [
+    /Täglicher Rechnungs/,
+    /Wöchentliche Prüfung/,
+    /Synchronisierung des Forks/,
+  ]) {
+    await screen.getByRole("button", { name }).click();
+  }
+  expect(briefs).toEqual([
+    expect.stringMatching(/^Vergleiche die vorgelegten Rechnungen/),
+    expect.stringMatching(/^Prüfe die vorgelegte Fälligkeitsübersicht/),
+    expect.stringMatching(/^Vergleiche die bereitgestellten Upstream/),
+  ]);
+});
+
 it("requests Hermes only after opening Captains and preserves thread search and scroll", async () => {
   using _environment = installFakeEnvironment([]);
   using transport = boardTransport(async () => exampleBoard);
@@ -410,8 +725,10 @@ it("opens persistent Captain chat in the main pane and stops polling on the retu
           [input.file]: { text: input.text, version: "b".repeat(64) },
         },
       };
-    if (input.action === "saveAutomation")
+    if (input.action === "saveAutomation") {
       conversation = { ...conversation, automations: [{ ...input.automation, revision: 0 }] };
+      return { ...board, conversation, timerCleanupFailed: true };
+    }
     if (input.action === "start") {
       const job = {
         id: input.id,
@@ -458,6 +775,9 @@ it("opens persistent Captain chat in the main pane and stops polling on the retu
   const settings = chat.getByRole("button", { name: "Settings", exact: true }).first();
   await settings.click();
   const dialog = page.getByRole("dialog");
+  await expect
+    .element(dialog.getByText("A short handle shown below the Captain’s name."))
+    .toBeVisible();
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = 16;
   const image = await new Promise<Blob>((resolve) => canvas.toBlob((blob) => resolve(blob!)));
@@ -472,6 +792,7 @@ it("opens persistent Captain chat in the main pane and stops polling on the retu
   expect(board.profiles[0]?.skills).toEqual(["agk-qbo-controller"]);
   await settings.click();
   await dialog.getByRole("button", { name: "Instructions" }).click();
+  await expect.element(dialog.getByText(/Type \/agents or \/crew/)).toBeVisible();
   await dialog.getByRole("button", { name: "Write it yourself" }).click();
   await dialog.getByLabelText("AGENTS.md").fill("Check the evidence.");
   await dialog.getByRole("button", { name: "CREW.md" }).click();
@@ -481,10 +802,26 @@ it("opens persistent Captain chat in the main pane and stops polling on the retu
   await expect.element(dialog.getByText("Markdown")).toBeVisible();
   await dialog.getByRole("button", { name: "Automations" }).click();
   await dialog.getByRole("button", { name: "Daily invoice & PO check" }).click();
+  await expect
+    .element(dialog.getByLabelText("Instructions", { exact: true }))
+    .toHaveValue(
+      "Compare the supplied invoices, POs and receipts. Flag discrepancies and missing source data.",
+    );
+  await dialog.getByLabelText("Ubuntu time").fill("");
+  await expect.element(dialog.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
   await dialog.getByRole("button", { name: "Manual run" }).click();
+  using notifications = vi.spyOn(toastManager, "add");
   await dialog.getByRole("button", { name: "Save", exact: true }).click();
-  await expect.element(dialog.getByRole("button", { name: "Run now" })).toBeVisible();
+  const run = dialog.getByRole("button", { name: "Run now" });
+  await expect.element(run).toBeVisible();
   expect(conversation.automations[0]?.trigger).toBe("manual");
+  expect(conversation.automations[0]?.time).toBe("09:00");
+  expect(notifications).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: "warning",
+      description: expect.stringContaining("t3-captains.timer"),
+    }),
+  );
   await dialog.getByRole("button", { name: "Close", exact: true }).click();
   const composer = chat.getByLabelText("Message AGK Controller");
   await composer.fill("/agents Cite the source.");

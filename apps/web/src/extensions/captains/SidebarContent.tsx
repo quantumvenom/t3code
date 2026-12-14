@@ -1,5 +1,6 @@
-import { useAtomValue } from "@effect/atom-react";
+import { useAtom, useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts";
+import { Atom } from "effect/reactivity";
 import { useGT } from "gt-react";
 import { Button } from "../../components/ui/button";
 import { MessagesSquareIcon, PlusIcon } from "lucide-react";
@@ -13,6 +14,7 @@ import captainsMark from "./captains.svg?inline";
 
 const loadPanel = () => import("./CaptainsPanel");
 const CaptainsPanel = lazy(loadPanel);
+export const creatingCaptainAtom = Atom.family((_environmentId: EnvironmentId) => Atom.make(false));
 
 export function SidebarContent(props: ComponentProps<typeof ThreadContent>) {
   const threads = <ThreadContent {...props} />;
@@ -74,7 +76,7 @@ const SectionNavigation = memo(function SectionNavigation({
   const gt = useGT();
   // Keep the panel and its last snapshot in memory only after the first visit.
   const [open, setOpen] = useState<boolean | null>(null);
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useAtom(creatingCaptainAtom(environmentId));
   return (
     <>
       <CaptainsButton

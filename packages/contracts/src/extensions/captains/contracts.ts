@@ -144,6 +144,7 @@ const conversation = Schema.Struct({
 export type CaptainConversation = typeof conversation.Type;
 export const CaptainBoard = Schema.Struct({
   online: Schema.Boolean,
+  timerCleanupFailed: Schema.optionalKey(Schema.Literal(true)),
   profiles: Schema.Array(profile).check(Schema.isMaxLength(16)),
   availableSkills: Schema.Struct({
     accounting: Schema.Array(skill).check(Schema.isMaxLength(32)),
