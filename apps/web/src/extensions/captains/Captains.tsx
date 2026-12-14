@@ -23,7 +23,7 @@ import { Picture, useLabels, useProfiles } from "./Profiles";
 import captainsMark from "./captains.svg?inline";
 
 type Job = CaptainBoard["jobs"][number];
-export const icons = {
+const icons = {
   procurement: ClipboardListIcon,
   accounting: ReceiptTextIcon,
   maintenance: WrenchIcon,

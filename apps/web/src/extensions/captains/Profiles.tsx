@@ -8,7 +8,7 @@ import { DialogTitle } from "../../components/ui/dialog";
 import { Input } from "../../components/ui/input";
 import { cn, randomUUID } from "../../lib/utils";
 
-export const teams = ["procurement", "accounting", "maintenance"] as const;
+const teams = ["procurement", "accounting", "maintenance"] as const;
 export function useLabels() {
   const gt = useGT();
   return {
