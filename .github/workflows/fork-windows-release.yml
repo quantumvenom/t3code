@@ -68,6 +68,7 @@ jobs:
         env:
           VERSION: ${{ steps.meta.outputs.version }}
           T3CODE_DESKTOP_UPDATE_REPOSITORY: ${{ github.repository }}
+          T3_FORK_PRESETS_ENABLED: "on"
         run: |
           set -euo pipefail
           cp .env.example .env
@@ -155,6 +156,8 @@ jobs:
           T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: "true"
           # Skip pre-warming V8 server-compile-cache on Windows so the payload matches upstream's <=80 file limit.
           T3CODE_DESKTOP_UNTRUSTED_BUNDLE: "true"
+          # Compile Run Presets UI into the packaged client; server still defaults Run Presets to opt-in OFF.
+          T3_FORK_PRESETS_ENABLED: "on"
         run: |
           set -euo pipefail
           vp run dist:desktop:artifact --platform win --target nsis --arch x64 --build-version "$VERSION" --wsl-runtime "wsl-runtime/t3-${VERSION}-linux-x64.tar.gz" --verbose
@@ -165,11 +168,60 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          shopt -s nullglob
-          assets=(release/*.exe release/*.blockmap release/latest.yml)
-          if [[ "${#assets[@]}" -eq 0 ]]; then
-            echo "No release assets found in release/" >&2
-            ls -la release/ || true
+          mapfile -t assets < <(node -e '
+            const crypto = require("node:crypto");
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const version = process.env.VERSION;
+            const releaseDir = path.resolve("release");
+            const entries = fs.readdirSync(releaseDir);
+            const installers = entries.filter((name) => name.endsWith(".exe"));
+            if (installers.length !== 1) {
+              console.error("Expected exactly 1 NSIS .exe installer in release/, found:", installers);
+              process.exit(1);
+            }
+            const installerName = installers[0];
+            const installerPath = path.join(releaseDir, installerName);
+            const blockmapName = `${installerName}.blockmap`;
+            const blockmapPath = path.join(releaseDir, blockmapName);
+            const manifestPath = path.join(releaseDir, "latest.yml");
+            for (const [label, filePath] of [
+              ["installer", installerPath],
+              ["blockmap", blockmapPath],
+              ["latest.yml", manifestPath],
+            ]) {
+              if (!fs.existsSync(filePath) || fs.statSync(filePath).size === 0) {
+                console.error(`Missing or empty release ${label}: ${filePath}`);
+                process.exit(1);
+              }
+            }
+            const manifest = fs.readFileSync(manifestPath, "utf8").replace(/\r\n/g, "\n");
+            const readField = (key) => {
+              const match = new RegExp(`^${key}:\\s*(.+)$`, "m").exec(manifest);
+              return match ? match[1].trim().replace(/^["'\'']|["'\'']$/g, "") : "";
+            };
+            const manifestVersion = readField("version");
+            const manifestPathField = readField("path");
+            const manifestSha512 = readField("sha512");
+            const actualSha512 = crypto.createHash("sha512").update(fs.readFileSync(installerPath)).digest("base64");
+            if (manifestVersion !== version) {
+              console.error(`latest.yml version mismatch: expected ${version}, got ${manifestVersion}`);
+              process.exit(1);
+            }
+            if (manifestPathField !== installerName) {
+              console.error(`latest.yml path mismatch: expected ${installerName}, got ${manifestPathField}`);
+              process.exit(1);
+            }
+            if (manifestSha512 !== actualSha512) {
+              console.error(`latest.yml sha512 mismatch for ${installerName}`);
+              process.exit(1);
+            }
+            console.log(`release/${installerName}`);
+            console.log(`release/${blockmapName}`);
+            console.log("release/latest.yml");
+          ' | tr -d '\r')
+          if [[ "${#assets[@]}" -ne 3 ]]; then
+            echo "Expected 3 validated release assets, got ${#assets[@]}" >&2
             exit 1
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -178,6 +230,6 @@ jobs:
             gh release create "$TAG" "${assets[@]}" \
               --target "$GITHUB_SHA" \
               --title "T3 Code Fork ${TAG}" \
-              --notes "Windows installer with the matching WSL runtime and sidebar usage rings for Claude, OpenAI, and Antigravity." \
+              --notes "Windows installer with the matching WSL runtime, Captains (Hermes WSL), Traces, opt-in Run Presets, and sidebar usage rings for Claude, OpenAI, and Antigravity." \
               --latest
           fi

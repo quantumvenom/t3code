@@ -146,11 +146,31 @@ export function useBoardRefresh(board: CaptainBoard | null, enabled: boolean, re
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- own a timer and visibility listener only while the visible board has active work.
   useEffect(() => {
     if (!shouldRefresh) return;
-    const timer = window.setInterval(refresh, 10000);
-    document.addEventListener("visibilitychange", refresh);
+    let timer: number | undefined;
+    const stop = () => {
+      if (timer !== undefined) {
+        window.clearInterval(timer);
+        timer = undefined;
+      }
+    };
+    const start = () => {
+      if (timer === undefined && !document.hidden) {
+        timer = window.setInterval(refresh, 10000);
+      }
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        stop();
+      } else {
+        refresh();
+        start();
+      }
+    };
+    start();
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", refresh);
+      stop();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [shouldRefresh]);
 }

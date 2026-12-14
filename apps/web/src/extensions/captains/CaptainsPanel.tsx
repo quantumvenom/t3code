@@ -4,7 +4,7 @@ import { ChevronRightIcon, PencilIcon, PlusIcon, RefreshCwIcon } from "lucide-re
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Button } from "../../components/ui/button";
 import { Dialog, DialogPopup, DialogTitle } from "../../components/ui/dialog";
-import { SidebarMenuButton } from "../../components/ui/sidebar";
+import { SidebarMenuButton, useSidebarVisibility } from "../../components/ui/sidebar";
 import { cn } from "../../lib/utils";
 import Captains, { Queue, useBoardRefresh } from "./Captains";
 import { Picture, ProfileEditor, useProfiles } from "./Profiles";
@@ -22,6 +22,8 @@ export default function CaptainsPanel({
   open: boolean;
 }) {
   const gt = useGT();
+  const sidebarVisible = useSidebarVisibility();
+  const visible = open && sidebarVisible;
   const [board, setBoard] = useState<CaptainBoard | null>(null);
   const profiles = useProfiles(board);
   const [view, setView] = useState<View | null>(null);
@@ -59,11 +61,11 @@ export default function CaptainsPanel({
     if (!board || failed || Date.now() - checkedAt.current >= 15000)
       void request({ action: "list" });
   });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- revalidate the local gateway on expansion, never on a thread change.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- revalidate the local gateway on expansion or sidebar reveal, never on a thread change.
   useEffect(() => {
-    if (open) refreshOnOpen();
-  }, [open]);
-  useBoardRefresh(board, open && view?.kind !== "profile" && !writing && !failed, () => {
+    if (visible) refreshOnOpen();
+  }, [visible]);
+  useBoardRefresh(board, visible && view?.kind !== "profile" && !writing && !failed, () => {
     if (!pending.current)
       void request(view?.id ? { action: "list", id: view.id } : { action: "list" });
   });

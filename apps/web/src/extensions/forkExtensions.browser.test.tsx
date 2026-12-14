@@ -16,8 +16,8 @@ import { PROCUREMENT_ORCHESTRATOR } from "@t3tools/shared/extensions/prompt-modi
 import { applyPreset } from "@t3tools/shared/extensions/prompt-modifiers/applyPreset";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
-import { render } from "../../test/render";
-import { SidebarProvider } from "../components/ui/sidebar";
+import { fakeTimers, render } from "../../test/render";
+import { SidebarProvider, SidebarTrigger } from "../components/ui/sidebar";
 import { useRightPanelStore, migratePersistedRightPanelState } from "../rightPanelStore";
 import { createMemoryHistory } from "@tanstack/react-router";
 import { AppRoot } from "../AppRoot";
@@ -468,6 +468,71 @@ it("persists the selected worker picture and skills and uses that profile for a 
       revision: 1,
     }),
   );
+});
+
+it("stops Captains polling when the application sidebar or document is hidden", async () => {
+  if (!captainsEnabled) return;
+
+  using _environment = installFakeEnvironment([]);
+  const activeBoard: CaptainBoard = {
+    ...exampleBoard,
+    jobs: [
+      {
+        id: "11111111-2222-3333-4444-555555555555",
+        role: "accounting",
+        profileId: "agk-controller",
+        title: "Verify vendor invoice",
+        status: "running",
+        created: 1797118758,
+      },
+    ],
+  };
+  using transport = boardTransport(async () => activeBoard);
+  using _timers = fakeTimers({ shouldAdvanceTime: true });
+  let hidden = false;
+  const hiddenDescriptor = Object.getOwnPropertyDescriptor(Document.prototype, "hidden");
+  Object.defineProperty(document, "hidden", {
+    configurable: true,
+    get: () => hidden,
+  });
+  try {
+    await using screen = await renderConnected(
+      <SidebarProvider>
+        <SidebarTrigger aria-label="Toggle app sidebar" />
+        <div className="flex h-150 w-72 flex-col bg-sidebar">
+          <SidebarContent>
+            <span>Thread</span>
+          </SidebarContent>
+        </div>
+      </SidebarProvider>,
+    );
+    await screen.getByRole("button", { name: "Captains" }).click();
+    await expect.element(screen.getByText("Hermes online")).toBeVisible();
+    expect(transport.calls).toEqual([{ action: "list" }]);
+
+    // Polling runs while sidebar and document are visible.
+    await vi.advanceTimersByTimeAsync(10_500);
+    await vi.waitFor(() => expect(transport.calls).toHaveLength(2));
+
+    // Hiding the document clears the interval and stops polling.
+    hidden = true;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(transport.calls).toHaveLength(2);
+
+    // Restoring document visibility refreshes once and resumes polling.
+    hidden = false;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.waitFor(() => expect(transport.calls).toHaveLength(3));
+
+    // Hiding the application sidebar stops polling even while Captains stays expanded.
+    await screen.getByRole("button", { name: "Toggle app sidebar" }).click();
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(transport.calls).toHaveLength(3);
+  } finally {
+    if (hiddenDescriptor) Object.defineProperty(document, "hidden", hiddenDescriptor);
+    else Reflect.deleteProperty(document, "hidden");
+  }
 });
 
 it("omits disabled Traces and its shortcut from displayed Settings rows and picker", () => {

@@ -45,6 +45,7 @@ export const forkSeamManifest = {
   ],
   baselineSha: "45efddad33c26f5c7afcf73f34bb479a725df64a",
   ownedPrefixes: [
+    ".github/workflows/fork-windows-release.yml",
     "apps/web/src/extensions/",
     "apps/server/src/extensions/",
     "packages/contracts/src/extensions/",

@@ -153,10 +153,16 @@ it.effect(
       const json = (response: Response) => Effect.promise(() => response.json());
       const captain = (body: string) => call("../captains", "POST", body);
       vi.stubEnv("T3_FORK_CAPTAINS_ENABLED", "on");
-      expect((yield* captain('{"action":"list"}')).status).toBe(403);
-      scopes.add("orchestration:operate");
-      expect((yield* captain('{"action":"list"}')).status).toBe(403);
-      scopes.add("terminal:operate");
+      for (const partialScopes of [
+        ["filesystem:read"],
+        ["filesystem:read", "orchestration:operate"],
+        ["filesystem:read", "terminal:operate"],
+        ["orchestration:operate", "terminal:operate"],
+      ] as AuthEnvironmentScope[][]) {
+        scopes = new Set(partialScopes);
+        expect((yield* captain('{"action":"list"}')).status).toBe(403);
+      }
+      scopes = new Set(["filesystem:read", "orchestration:operate", "terminal:operate"]);
       expect((yield* captain('{"action":"cancel","id":"../board"}')).status).toBe(400);
       for (const flag of ["T3_FORK_EXTENSIONS", "T3_FORK_CAPTAINS_ENABLED"]) {
         vi.stubEnv(flag, "off");
