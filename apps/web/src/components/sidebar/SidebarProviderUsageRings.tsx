@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { LimitPresentations } from "@t3tools/shared/usageLimits";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT, useMessages } from "gt-react";
 
@@ -104,9 +105,18 @@ function ProviderUsageRing({
 export function SidebarProviderUsageRings() {
   const presentations = useAtomValue(environmentPresentations.presentationsWithProvidersAtom);
   const nowMinute = useNowMinute();
+  return <ProviderUsageRings presentations={presentations} now={Date.parse(`${nowMinute}:00Z`)} />;
+}
+
+export function ProviderUsageRings({
+  presentations,
+  now,
+}: {
+  presentations: LimitPresentations;
+  now: number;
+}) {
   const navigate = useNavigate();
   const { isMobile, setOpenMobile } = useSidebarMobile();
-  const now = Date.parse(`${nowMinute}:00Z`);
   const usage = collectSidebarProviderUsage(presentations, now);
 
   const openUsage = () => {

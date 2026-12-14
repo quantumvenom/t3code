@@ -13,20 +13,9 @@ import "~/index.css";
 import { render } from "../../../test/render";
 import { SharedTooltipProvider } from "../ui/shared-tooltip";
 import { Sidebar, SidebarFooter, SidebarProvider, useSidebar } from "../ui/sidebar";
-import { SidebarProviderUsageRings } from "./SidebarProviderUsageRings";
+import { ProviderUsageRings } from "./SidebarProviderUsageRings";
 
-const state = vi.hoisted(() => ({ presentations: new Map() as LimitPresentations }));
-vi.mock("@effect/atom-react", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@effect/atom-react")>()),
-  useAtomValue: () => state.presentations,
-}));
-vi.mock("../../state/presentation", () => ({
-  environmentPresentations: { presentationsWithProvidersAtom: {} },
-}));
-vi.mock("../../hooks/useNowMinute", () => ({ useNowMinute: () => "2026-10-25T16:00" }));
-vi.mock("../../hooks/useSettings", () => ({ useClientSettings: () => 0 }));
-
-function setup() {
+function FixtureRings() {
   const checkedAt = "2026-10-25T16:00:00.000Z";
   const claude: ServerProvider = {
     instanceId: ProviderInstanceId.make("claude"),
@@ -63,20 +52,20 @@ function setup() {
       windows: [{ id: "secondary", label: "Weekly", kind: "weekly", usedPercent: 100 }],
     },
   };
-  state.presentations = new Map([
+  const presentations: LimitPresentations = new Map([
     [
       EnvironmentId.make("desk"),
       { entry: { target: { label: "Desk" } }, serverConfig: { providers: [codex, claude] } },
     ],
   ]);
+  return <ProviderUsageRings presentations={presentations} now={Date.parse(checkedAt)} />;
 }
 
 it("shows the provider rings in order with remaining quota and accessible tooltips", async () => {
-  setup();
   await using screen = await render(
     <SidebarProvider>
       <SharedTooltipProvider>
-        <SidebarProviderUsageRings />
+        <FixtureRings />
       </SharedTooltipProvider>
     </SidebarProvider>,
   );
@@ -117,13 +106,12 @@ async function setViewport(width: number, height: number) {
 }
 
 it("keeps all three rings inside the collapsed icon rail", async () => {
-  setup();
   await using _viewport = await setViewport(1280, 800);
   await using screen = await render(
     <SidebarProvider defaultOpen={false}>
       <Sidebar collapsible="icon">
         <SidebarFooter>
-          <SidebarProviderUsageRings />
+          <FixtureRings />
         </SidebarFooter>
       </Sidebar>
     </SidebarProvider>,
@@ -141,7 +129,7 @@ it("keeps all three rings inside the collapsed icon rail", async () => {
 function MobileSidebar() {
   const { openMobile, setOpenMobile } = useSidebar();
   return openMobile ? (
-    <SidebarProviderUsageRings />
+    <FixtureRings />
   ) : (
     <button type="button" onClick={() => setOpenMobile(true)}>
       Open sidebar
@@ -150,7 +138,6 @@ function MobileSidebar() {
 }
 
 it("opens Usage and closes the mobile sidebar when a ring is clicked", async () => {
-  setup();
   await using _viewport = await setViewport(390, 844);
   await using screen = await render(
     <SidebarProvider>
