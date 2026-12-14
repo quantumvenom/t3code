@@ -2,6 +2,10 @@
 import base64
 import contextlib
 import fcntl
+import hashlib
+from datetime import datetime
+import tempfile
+import uuid
 import json
 import os
 from pathlib import Path
@@ -99,20 +103,97 @@ def provision(kb):
     for role in ROLES:
         ensure_worker(role, role)
     ensure_worker("agk-controller", "accounting")
-    if DB.exists() and not (DIRECTORY / ".t3-captains").exists():
-        raise RuntimeError("Existing unrelated board")
+    if DB.exists():
+        if not (DIRECTORY / ".t3-captains").is_file():
+            raise RuntimeError("Existing unrelated board")
+        return
     kb.create_board(BOARD, name="T3 Captains", description="Private advisory work for T3 Code")
     DIRECTORY.chmod(0o700)
     (DIRECTORY / ".t3-captains").touch()
 
 
+FILES = ("AGENTS.md", "CREW.md")
+PREFERENCES = dict(description="", alias="", notifications=True)
+
+
+def atomic_write(path, text):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as tmp:
+        tmp.write(text)
+    Path(tmp.name).replace(path)
+
+
+def captain_file(key, name):
+    if key not in DEFAULTS and not re.fullmatch(r"p-[0-9a-f]{12}", key):
+        raise ValueError("Invalid Captain")
+    path = ROOT / "captains" / key / name
+    if (name not in (*FILES, "automations.json") or path.resolve() != path
+            or (path.exists() and not path.is_file())):
+        raise ValueError("Invalid Captain file")
+    return path
+
+
+def check_text(value, limit):
+    # Match the client's UTF-16 limits, including non-BMP text.
+    if not isinstance(value, str) or len(value.encode("utf-16-le")) > 2 * limit or "\0" in value:
+        raise ValueError("Invalid text")
+    return value
+
+
+def instruction(key, name):
+    if name not in FILES:
+        raise ValueError("Invalid instruction file")
+    path = captain_file(key, name)
+    if path.exists() and path.stat().st_size > 32768:
+        raise ValueError("Oversize instruction file")
+    text = check_text(path.read_bytes().decode() if path.exists() else "", 8000)
+    return dict(text=text, version=hashlib.sha256(text.encode()).hexdigest())
+
+
+def save_instruction(key, req):
+    name = req["file"]
+    if instruction(key, name)["version"] != req["version"]:
+        raise ValueError("Instructions changed")
+    atomic_write(captain_file(key, name), check_text(req["text"], 8000))
+
+
 def profiles():
     path = DIRECTORY / "profiles.json"
     saved = json.loads(path.read_text()) if path.is_file() else {}
-    return {**{
-        key: dict(id=key, name=name, role=role, revision=0, avatar=None, skills=[])
-        for key, (name, role) in DEFAULTS.items()
-    }, **saved}
+    workers = {key: dict(id=key, name=name, role=role, revision=0, avatar=None, skills=[])
+               for key, (name, role) in DEFAULTS.items()}
+    return {k: {**PREFERENCES, **p} for k, p in {**workers, **saved}.items()}
+
+
+def worker_name(worker):
+    key = worker["id"]
+    if worker.get("originalRole", worker["role"]) != worker["role"]:
+        return key + "-as-" + worker["role"]
+    return key
+
+
+def owner_role(assignee, workers):
+    key, _, role = assignee.removeprefix("captain-").partition("-as-")
+    worker = workers.get(key, {})
+    return key, role or worker.get("originalRole", worker.get("role", key))
+
+
+def remove_profile(conn, key, revision):
+    workers = profiles()
+    if key in DEFAULTS or workers[key]["revision"] != revision:
+        raise ValueError("Cannot remove profile")
+    if conn.execute("""
+        SELECT 1 FROM tasks t JOIN tasks first
+        ON first.idempotency_key = substr(t.idempotency_key,1,36) || ':0'
+        WHERE first.created_by=? AND (first.assignee=? OR first.assignee GLOB ?)
+        AND t.status NOT IN ('done','archived') LIMIT 1""",
+        (SOURCE, "captain-" + key, "captain-" + key + "-as-*")).fetchone():
+        raise ValueError("Unfinished assignments")
+    scheduled = has_schedule(automations(key))
+    del workers[key]
+    atomic_write(DIRECTORY / "profiles.json", json.dumps(workers))
+    if scheduled:
+        stop_idle_timer()
 
 
 def sources(role):
@@ -129,13 +210,18 @@ def save_profile(data):
     key, role, name = data["id"], data["role"], data["name"].strip()
     current = workers.get(key)
     if current is None:
-        if not re.fullmatch("p-[0-9a-f]{12}", key) or len(workers) >= 16:
+        if not re.fullmatch("p-[0-9a-f]{12}", key) or len(workers) >= 16 or profile(key).exists():
             raise ValueError("Invalid new profile")
-    elif current["role"] != role:
-        raise ValueError("Role is fixed")
+    prefs = {field: data.get(field, (current or PREFERENCES)[field]) for field in PREFERENCES}
+    alias = check_text(prefs["alias"], 32)
+    check_text(prefs["description"], 320)
+    if (not re.fullmatch("[a-zA-Z0-9_-]*", alias) or type(prefs["notifications"]) is not bool
+            or alias and any(p["alias"].casefold() == alias.casefold()
+                             for k, p in workers.items() if k != key)):
+        raise ValueError("Invalid or duplicate alias")
     revision = current["revision"] if current else -1
-    if (revision != data["revision"] or role not in SPECIALISTS or
-            not 1 <= len(name) <= 48 or not name.isprintable() or
+    if (type(data["revision"]) is not int or revision != data["revision"] or role not in SPECIALISTS or
+            not check_text(name, 48) or not name.isprintable() or
             any(p["name"].casefold() == name.casefold() for k, p in workers.items() if k != key)):
         raise ValueError("Invalid profile or conflicting edit")
     avatar = data["avatar"]
@@ -149,9 +235,14 @@ def save_profile(data):
     selected, allowed = data["skills"], sources(role)
     if len(selected) > 6 or len(set(selected)) != len(selected) or set(selected) - allowed.keys():
         raise ValueError("Invalid skill selection")
-    ensure_worker(key, role)
+    worker = dict(id=key, role=role, name=name, avatar=avatar,
+                  skills=selected, revision=revision + 1, **prefs)
+    if current and current.get("originalRole", current["role"]) != role:
+        worker["originalRole"] = current.get("originalRole", current["role"])
+    worker_id = worker_name(worker)
+    ensure_worker(worker_id, role)
     for skill in selected:
-        target = profile(key) / "skills" / skill / "SKILL.md"
+        target = profile(worker_id) / "skills" / skill / "SKILL.md"
         content = allowed[skill].read_bytes()
         if target.resolve() != target or not re.search(
                 rb"(?m)^name:\s*" + skill.encode() + rb"\s*$", content):
@@ -163,31 +254,117 @@ def save_profile(data):
             target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             with target.open("xb") as stream:
                 stream.write(content)
-    workers[key] = dict(id=key, role=role, name=name, avatar=avatar,
-                        skills=selected, revision=revision + 1)
-    # All writers hold .t3.lock. Readers see an entire generation.
-    temp = DIRECTORY / "profiles.json.tmp"
-    temp.write_text(json.dumps(workers))
-    temp.replace(DIRECTORY / "profiles.json")
+    workers[key] = worker
+    atomic_write(DIRECTORY / "profiles.json", json.dumps(workers))
 
 
-def enqueue(kb, conn, key, role, brief, worker_id, revision):
-    if role not in SPECIALISTS or not 1 <= len(brief) <= 6000:
+def validate_automation(rule):
+    if (not isinstance(rule, dict) or set(rule) != {"id", "revision", "name", "instructions",
+            "trigger", "time", "weekday", "target", "enabled"} or not IDS.fullmatch(rule["id"])
+            or type(rule["revision"]) is not int or rule["revision"] < -1
+            or not check_text(rule["name"], 80).strip() or not rule["name"].isprintable()
+            or not check_text(rule["instructions"], 6000).strip()
+            or rule["trigger"] not in ("manual", "daily", "weekly")
+            or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", rule["time"])
+            or type(rule["weekday"]) is not int or rule["weekday"] not in range(7)
+            or rule["target"] not in ("standing", "assignment") or type(rule["enabled"]) is not bool):
+        raise ValueError("Invalid automation")
+    return rule
+
+
+def automations(key):
+    path = captain_file(key, "automations.json")
+    if not path.exists():
+        return []
+    if path.stat().st_size > 1024 * 1024:
+        raise ValueError("Oversize automation list")
+    rules = json.loads(path.read_text())
+    if not isinstance(rules, list) or len(rules) > 12:
+        raise ValueError("Invalid automation list")
+    return [validate_automation(r) for r in rules]
+
+
+def find_rule(rules, key, revision):
+    rule = next((r for r in rules if r["id"] == key), None)
+    if type(revision) is not int or revision != (rule["revision"] if rule else -1):
+        raise ValueError("Automation changed")
+    return rule
+
+
+def has_schedule(rules):
+    return any(rule["enabled"] and rule["trigger"] != "manual" for rule in rules)
+
+
+def stop_idle_timer():
+    if not any(has_schedule(automations(key)) for key in profiles()):
+        subprocess.run(["systemctl", "--user", "disable", "--now", "t3-captains.timer"],
+                       timeout=8, stdout=subprocess.DEVNULL)
+
+
+def edit_rule(key, req):
+    rules = automations(key)
+    scheduled = has_schedule(rules)
+    new = validate_automation(req["automation"]) if req["action"] == "saveAutomation" else None
+    old = find_rule(rules, new["id"] if new else req["automationId"], (new or req)["revision"])
+    if old:
+        rules.remove(old)
+    elif not new or len(rules) >= 12:
+        raise ValueError("Invalid automation")
+    if new:
+        if new["enabled"] and new["trigger"] != "manual":
+            subprocess.run(["systemctl", "--user", "enable", "--now", "t3-captains.timer"],
+                           timeout=8, check=True, stdout=subprocess.DEVNULL)
+        rules.append(dict(new, revision=new["revision"] + 1))
+    atomic_write(captain_file(key, "automations.json"), json.dumps(rules))
+    if scheduled and not has_schedule(rules):
+        stop_idle_timer()
+
+
+def history(conn, key, thread):
+    # Only carry explicit chat context across related runs. Hermes separately
+    # includes its standard five recent one-line summaries for each role.
+    rows = conn.execute("""
+        SELECT substr(first.body,1,900) AS prompt, substr(coalesce(nullif(last.result,''), (
+            SELECT summary FROM task_runs WHERE task_id=last.id AND outcome='completed'
+            ORDER BY id DESC LIMIT 1)),1,1800) AS answer,
+            (SELECT substr(group_concat(body, char(10)),1,700) FROM task_comments
+             WHERE task_id IN (first.id,last.id,middle.id) AND author='owner') AS replies
+        FROM tasks first JOIN tasks last ON last.idempotency_key=substr(first.idempotency_key,1,36)||':2'
+        JOIN tasks middle ON middle.idempotency_key=substr(first.idempotency_key,1,36)||':1'
+        WHERE first.created_by=? AND first.idempotency_key LIKE '%:0'
+        AND (first.assignee=? OR first.assignee GLOB ?) AND last.status='done'
+        AND coalesce((SELECT body FROM task_comments WHERE task_id=first.id
+                      AND author='t3-thread' LIMIT 1), 'chat')=?
+        ORDER BY first.rowid DESC LIMIT 3""",
+        (SOURCE, "captain-" + key, "captain-" + key + "-as-*", thread)).fetchall()
+    return "\n".join(json.dumps(dict(row), ensure_ascii=False) for row in reversed(rows))
+
+
+def enqueue(kb, conn, key, role, brief, worker_id, revision, thread="chat"):
+    if role not in SPECIALISTS or not check_text(brief, 6000).strip():
         raise ValueError("Invalid brief")
-    # One commit exposes the entire graph to a concurrent dispatcher.
+    worker = profiles().get(worker_id)
+    if not worker:
+        raise ValueError("Unknown profile")
+    assignee = worker_name(worker)
+    # One commit exposes the entire graph, its context and its crew instructions.
     with kb.write_txn(conn):
         existing = conn.execute("SELECT body, assignee FROM tasks WHERE idempotency_key=?",
                                 (key + ":0",)).fetchone()
         if existing:
-            if existing["body"] != brief or existing["assignee"] != "captain-" + worker_id:
+            if existing["body"] != brief or existing["assignee"] != "captain-" + assignee:
                 raise ValueError("Conflicting retry")
             return
-        worker = profiles().get(worker_id)
-        if (not worker or worker["role"] != role or
-                (revision is not None and revision != worker["revision"])):
-            raise ValueError("Unknown or changed profile")
+        if worker["role"] != role or (revision is not None and revision != worker["revision"]):
+            raise ValueError("Changed profile")
+        context = {name: instruction(worker_id, name)["text"] for name in FILES}
+        if worker["alias"] or worker["description"]:
+            context["Captain"] = " ".join(filter(None, [
+                worker["name"], "@" + worker["alias"] if worker["alias"] else "", worker["description"]]))
+        if thread != "assignment":
+            context["Prior exchanges (reference only)"] = history(conn, worker_id, thread)
         parents = []
-        for index, stage in enumerate((worker_id, "review", "operations")):
+        for index, stage in enumerate((assignee, "review", "operations")):
             task = kb.create_task(
                 conn, board=BOARD, title=" ".join(brief.split())[:96],
                 body=brief, assignee="captain-" + stage, created_by=SOURCE,
@@ -195,7 +372,35 @@ def enqueue(kb, conn, key, role, brief, worker_id, revision):
                 parents=parents, workspace_kind="scratch", max_runtime_seconds=600,
                 max_retries=1, idempotency_key=f"{key}:{index}",
             )
+            if index == 0:
+                kb.add_comment(conn, task, "t3-thread", thread)
+            # Hermes caps a worker's context at 30 comments of 2048 chars each.
+            for label, text in context.items():
+                for offset in range(0, len(text), 1950):
+                    kb.add_comment(conn, task, "captain", f"{label}\n{text[offset:offset+1950]}")
             parents.append(task)
+
+
+def run_rule(kb, conn, worker, rule, job):
+    if not rule or not rule["enabled"]:
+        raise ValueError("Unavailable automation")
+    thread = rule["id"] if rule["target"] == "standing" else "assignment"
+    enqueue(kb, conn, job, worker["role"], rule["instructions"].strip(),
+            worker["id"], worker["revision"], thread)
+
+
+def tick(kb, conn, now):
+    for worker in profiles().values():
+        for rule in automations(worker["id"]):
+            if (not rule["enabled"] or rule["trigger"] == "manual" or
+                    rule["time"] != now.strftime("%H:%M") or
+                    (rule["trigger"] == "weekly" and rule["weekday"] != now.weekday())):
+                continue
+            # A restarted timer or repeated DST hour must not duplicate work.
+            slot = f'{BOARD}/{worker["id"]}/{rule["id"]}/{now.date()}'
+            job = str(uuid.uuid5(uuid.NAMESPACE_URL, slot))
+            if not conn.execute("SELECT 1 FROM tasks WHERE idempotency_key=?", (job + ":0",)).fetchone():
+                run_rule(kb, conn, worker, rule, job)
 
 
 def stages(conn, key):
@@ -215,12 +420,44 @@ def stage_view(row, workers):
         message = (row["summary"] if row["block_kind"] == "needs_input" else None) or (
             "Hermes could not finish this stage. Check the worker log in Ubuntu, then reply to retry."
         )
-    owner = row["assignee"].removeprefix("captain-")
-    return dict(role=workers[owner]["role"] if owner in workers else owner, status=row["status"],
-                message=message)
+    _, role = owner_role(row["assignee"], workers)
+    return dict(role=role, status=row["status"], message=message)
 
 
-def snapshot(conn, online, selected=None):
+def job_status(states):
+    return next((s for s in ("archived", "blocked", "triage", "running", "review",
+                             "ready", "scheduled", "todo") if s in states), "done")
+
+
+def conversation(conn, workers, key, before):
+    if key not in workers:
+        return None
+    rows = conn.execute("""
+        SELECT substr(idempotency_key,1,36) AS job, created_at,
+            (SELECT body FROM task_comments WHERE task_id=tasks.id AND author='t3-thread'
+             LIMIT 1) AS thread
+        FROM tasks WHERE created_by=? AND idempotency_key LIKE '%:0'
+        AND (assignee=? OR assignee GLOB ?)
+        AND (? IS NULL OR rowid < (SELECT rowid FROM tasks WHERE idempotency_key=?||':0'))
+        ORDER BY rowid DESC LIMIT 9""", (SOURCE, "captain-" + key, "captain-" + key + "-as-*",
+                                         before, before)).fetchall()
+    entries = []
+    for item in reversed(rows[:8]):
+        group = stages(conn, item["job"])
+        replies = conn.execute("""
+            SELECT id, substr(body,1,6000) AS body FROM task_comments
+            WHERE task_id IN (?,?,?) AND author='owner' ORDER BY id DESC LIMIT 6""",
+            tuple(r["id"] for r in group)).fetchall()
+        entries.append(dict(id=item["job"], brief=group[0]["brief"], created=item["created_at"],
+                            thread=item["thread"] or "chat", replies=[dict(r) for r in reversed(replies)],
+                            status=job_status([r["status"] for r in group]),
+                            steps=[stage_view(row, workers) for row in group]))
+    return dict(profileId=key, workspace=str(DIRECTORY / "workspaces"),
+                instructions={name: instruction(key, name) for name in FILES},
+                automations=automations(key), entries=entries, older=len(rows) > 8)
+
+
+def snapshot(conn, online, selected=None, profile_id=None, before=None):
     workers = profiles()
     jobs = []
     for row in conn.execute("""
@@ -229,63 +466,91 @@ def snapshot(conn, online, selected=None):
             max(substr(title,1,96)) AS label,
             group_concat(status) AS states
         FROM tasks WHERE created_by=? GROUP BY job
-        ORDER BY min(status IN ('done','archived')), stamp DESC, job DESC LIMIT 80""", (SOURCE,)):
-        states = row["states"].split(",")
-        status = next((s for s in ("archived","blocked","running","review","ready","todo")
-                       if s in states), next((s for s in states if s != "done"), "done"))
-        owner = row["owner"].removeprefix("captain-")
-        jobs.append(dict(id=row["job"], title=row["label"], role=workers[owner]["role"], profileId=owner,
-                         created=row["stamp"], status=status))
+        ORDER BY min(status IN ('done','archived')), max(rowid) DESC LIMIT 80""", (SOURCE,)):
+        owner, role = owner_role(row["owner"], workers)
+        if owner in workers:
+            jobs.append(dict(id=row["job"], title=row["label"], role=role, profileId=owner,
+                             created=row["stamp"], status=job_status(row["states"].split(","))))
     detail = None
     if selected:
         rows = stages(conn, selected)
         if rows:
             detail = dict(id=selected, brief=rows[0]["brief"],
                           steps=[stage_view(row, workers) for row in rows])
-    return dict(online=online, jobs=jobs, detail=detail, profiles=list(workers.values()),
+    return dict(online=online, jobs=jobs, detail=detail,
+                profiles=[{k: v for k, v in p.items() if k != "originalRole"} for p in workers.values()],
+                conversation=conversation(conn, workers, profile_id, before),
                 availableSkills={role: list(sources(role)) for role in SPECIALISTS})
 
 
-def handle(req):
+def handle(req, *, clock=None):
     if not (DIRECTORY / ".t3-captains").is_file() or not DB.is_file():
         raise RuntimeError("Board missing")
-    online = subprocess.run(["systemctl","--user","is-active","--quiet","hermes-gateway.service"],
-                            timeout=3).returncode == 0
     action = req["action"]
     key = req.get("id")
-    if (key is not None or action not in ("list", "saveProfile")) and not IDS.fullmatch(key or ""):
-        raise ValueError("Invalid job")
+    profile_id = req.get("profileId")
+    if action in ("start", "cancel", "reply", "runAutomation") or key is not None:
+        if not IDS.fullmatch(key or ""):
+            raise ValueError("Invalid job")
+    if "before" in req and not IDS.fullmatch(req["before"]):
+        raise ValueError("Invalid cursor")
+    online = subprocess.run(["systemctl","--user","is-active","--quiet","hermes-gateway.service"],
+                            timeout=3).returncode == 0
     if action == "list":
         with contextlib.closing(sqlite3.connect(DB.as_uri()+"?mode=ro", uri=True, timeout=2)) as conn:
             conn.row_factory = sqlite3.Row
             with conn:
                 conn.execute("BEGIN")
-                return snapshot(conn, online, key)
+                return snapshot(conn, online, key, profile_id, req.get("before"))
     kb = hermes()
     from hermes_cli.kanban_db_connect import connect_closing
     with (DIRECTORY / ".t3.lock").open("a") as lock, connect_closing(board=BOARD) as conn:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if clock is not None:
+            if online:
+                tick(kb, conn, clock)
+            return
+        if profile_id is not None and profile_id not in profiles():
+            raise ValueError("Unknown profile")
         if action == "saveProfile":
             save_profile(req["profile"])
+            profile_id = req["profile"]["id"]
+        elif action == "removeProfile":
+            remove_profile(conn, profile_id, req["revision"])
+        elif action == "saveInstruction":
+            save_instruction(profile_id, req)
+        elif action in ("saveAutomation", "deleteAutomation"):
+            edit_rule(profile_id, req)
+        elif action == "runAutomation" and online:
+            rule = find_rule(automations(profile_id), req["automationId"], req["revision"])
+            run_rule(kb, conn, profiles()[profile_id], rule, key)
         elif action == "start" and online:
-            enqueue(kb, conn, key, req["role"], req["brief"].strip(),
-                    req.get("profileId", req["role"]), req.get("revision"))
-        elif action == "cancel":
-            # Archiving a parent unblocks its dependents. Retire the tail first.
-            for row in reversed(stages(conn, key)):
-                if row["status"] not in ("done", "archived"):
-                    kb.archive_task(conn, row["id"])
-        elif action == "reply" and online:
-            answer = req["brief"].strip()
-            row = next((r for r in stages(conn, key) if r["status"] == "blocked"), None)
-            if not row or not 1 <= len(answer) <= 6000:
-                raise ValueError("No pending question")
-            kb.add_comment(conn, row["id"], "owner", answer)
-            if not kb.unblock_task(conn, row["id"]):
-                raise RuntimeError("Stage changed")
+            profile_id = req.get("profileId", req["role"])
+            enqueue(kb, conn, key, req["role"], req["brief"].strip(), profile_id, req.get("revision"))
+        elif action in ("reply", "cancel"):
+            rows = stages(conn, key)
+            if not rows:
+                raise ValueError("Unknown assignment")
+            owner, _ = owner_role(rows[0]["assignee"], profiles())
+            if profile_id and profile_id != owner:
+                raise ValueError("Wrong Captain")
+            profile_id = owner
+            if action == "cancel":
+                # Archiving a parent unblocks its dependents. Retire the tail first.
+                for row in reversed(rows):
+                    if row["status"] not in ("done", "archived"):
+                        kb.archive_task(conn, row["id"])
+            else:
+                answer = req["brief"].strip()
+                row = next((r for r in rows if r["status"] == "blocked"), None)
+                if not online or not row or not check_text(answer, 6000):
+                    raise ValueError("No pending question")
+                kb.add_comment(conn, row["id"], "owner", answer)
+                if not kb.unblock_task(conn, row["id"]):
+                    raise RuntimeError("Stage changed")
         else:
             raise ValueError("Unavailable action")
-        return snapshot(conn, online, key)
+        return snapshot(conn, online, key, profile_id)
 
 
 if __name__ == "__main__":
@@ -293,11 +558,18 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--install"]:
         provision(hermes())
         print("T3 Captains board and profiles ready")
+    elif sys.argv[1:] == ["--tick"]:
+        if all(os.environ.get(flag, "").strip().lower() not in ("off", "0", "false")
+               for flag in ("T3_FORK_EXTENSIONS", "T3_FORK_CAPTAINS_ENABLED")):
+            handle({"action": "tick"}, clock=datetime.now())
     else:
         # Managed Hermes may re-exec during bootstrap. Leave stdin intact until then.
         if sys.argv[1:] == ["--write"]:
             hermes()
-        request = json.loads(sys.stdin.buffer.read(48001))
+        payload = sys.stdin.buffer.read(65537)
+        if len(payload) > 65536:
+            raise ValueError("Oversize request")
+        request = json.loads(payload)
         if (request["action"] != "list") != (sys.argv[1:] == ["--write"]):
             raise ValueError("Wrong request mode")
         with contextlib.redirect_stdout(sys.stderr):

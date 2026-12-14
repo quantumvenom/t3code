@@ -3,12 +3,9 @@ import { useGT } from "gt-react";
 import { CameraIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import { Button } from "../../components/ui/button";
-import { Checkbox } from "../../components/ui/checkbox";
-import { DialogTitle } from "../../components/ui/dialog";
-import { Input } from "../../components/ui/input";
-import { cn, randomUUID } from "../../lib/utils";
+import { cn } from "../../lib/utils";
 
-const teams = ["procurement", "accounting", "maintenance"] as const;
+export const teams = ["procurement", "accounting", "maintenance"] as const;
 export function useLabels() {
   const gt = useGT();
   return {
@@ -23,7 +20,14 @@ export function useLabels() {
 // The initial names let the first render and brief editor work while WSL wakes up.
 export function useProfiles(board: CaptainBoard | null): readonly CaptainProfile[] {
   const labels = useLabels();
-  const empty = { avatar: null, revision: 0, skills: [] };
+  const empty = {
+    avatar: null,
+    revision: 0,
+    skills: [],
+    description: "",
+    alias: "",
+    notifications: true,
+  };
   if (!board)
     return [
       { ...empty, id: "agk-controller", name: "AGK Controller", role: "accounting" },
@@ -48,8 +52,8 @@ export function Picture({ profile, large = false }: { profile: CaptainProfile; l
     <span
       aria-hidden="true"
       className={cn(
-        "inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full font-semibold",
-        large ? "size-14 text-lg" : "size-6 text-3xs",
+        "inline-flex shrink-0 items-center justify-center overflow-hidden font-semibold",
+        large ? "size-18 rounded-2xl text-2xl" : "size-7 rounded-lg text-2xs",
         profile.role === "accounting"
           ? "bg-success/15 text-success"
           : profile.role === "procurement"
@@ -100,198 +104,89 @@ async function picture(file: File) {
   }
 }
 
-export function ProfileEditor({
-  board,
-  initial,
-  saving,
-  failed,
-  onSave,
+export function Gateway({ board, failed }: { board: CaptainBoard | null; failed: boolean }) {
+  const gt = useGT();
+  return (
+    <span role="status" className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+      <span
+        className={cn(
+          "size-1.5 shrink-0 rounded-full",
+          failed ? "bg-warning" : board?.online ? "bg-success" : "bg-muted-foreground",
+        )}
+      />
+      {failed
+        ? gt`Unavailable`
+        : !board
+          ? gt`Opening Captains…`
+          : board.online
+            ? gt`Hermes online`
+            : gt`Gateway offline`}
+    </span>
+  );
+}
+
+export function AvatarEditor({
+  profile,
+  onChange,
+  disabled,
 }: {
-  board: CaptainBoard;
-  initial: CaptainProfile | null;
-  saving: boolean;
-  failed: boolean;
-  onSave: (profile: CaptainProfile) => void;
+  profile: CaptainProfile;
+  onChange: (avatar: string | null) => void;
+  disabled: boolean;
 }) {
   const gt = useGT();
-  const labels = useLabels();
-  const [profile, setProfile] = useState<CaptainProfile>(
-    () =>
-      initial ?? {
-        id: "p-" + randomUUID().replaceAll("-", "").slice(0, 12),
-        role: "accounting",
-        name: "",
-        avatar: null,
-        skills: [],
-        revision: -1,
-      },
-  );
   const input = useRef<HTMLInputElement>(null);
-  const [decoding, setDecoding] = useState(false);
   const [badPhoto, setBadPhoto] = useState(false);
-  const name = profile.name.trim();
-  const duplicate = board.profiles.some(
-    (p) => p.id !== profile.id && p.name.toLowerCase() === name.toLowerCase(),
-  );
+  const [decoding, setDecoding] = useState(false);
   async function choose(file: File) {
-    setBadPhoto(false);
     setDecoding(true);
+    setBadPhoto(false);
     try {
-      const avatar = await picture(file);
-      setProfile((previous) => ({ ...previous, avatar }));
+      onChange(await picture(file));
     } catch {
       setBadPhoto(true);
     }
     setDecoding(false);
   }
-  const skills = board.availableSkills[profile.role];
   return (
-    <>
-      <div className="border-b px-5 py-4">
-        <DialogTitle>{initial ? gt`Edit profile` : gt`New profile`}</DialogTitle>
-      </div>
-      <div className="min-h-0 space-y-4 overflow-y-auto p-5">
-        <div className="flex items-center gap-3">
-          <Picture large profile={profile} />
-          <input
-            type="file"
-            hidden
-            ref={input}
-            accept="image/jpeg,image/png,image/webp"
-            onChange={(e) => {
-              const file = e.currentTarget.files?.[0];
-              e.currentTarget.value = "";
-              if (file) void choose(file);
-            }}
-          />
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={decoding || saving}
-            onClick={() => input.current?.click()}
-          >
-            <CameraIcon />
-            {gt`Choose picture`}
-          </Button>
-          {profile.avatar && (
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={saving || decoding}
-              onClick={() => {
-                setBadPhoto(false);
-                setProfile({ ...profile, avatar: null });
-              }}
-            >{gt`Remove`}</Button>
-          )}
-        </div>
-        {badPhoto && (
-          <p
-            role="alert"
-            className="text-xs text-destructive"
-          >{gt`Choose a JPEG, PNG or WebP up to 8 MB.`}</p>
-        )}
-        <div className="space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <label
-              htmlFor="captains-name"
-              className="text-sm font-medium"
-            >{gt`Profile name`}</label>
-            {initial && (
-              <span className="text-xs text-muted-foreground">{labels[profile.role]}</span>
-            )}
-          </div>
-          <Input
-            id="captains-name"
-            maxLength={48}
-            value={profile.name}
-            disabled={saving}
-            onChange={(e) => setProfile({ ...profile, name: e.currentTarget.value })}
-          />
-          {duplicate && (
-            <p
-              role="alert"
-              className="text-xs text-destructive"
-            >{gt`This name is already in use.`}</p>
-          )}
-        </div>
-        {!initial && (
-          <div className="flex flex-wrap gap-1.5" role="group" aria-label={gt`Specialist`}>
-            {teams.map((role) => (
-              <Button
-                key={role}
-                size="sm"
-                variant={role === profile.role ? "default" : "outline"}
-                aria-pressed={role === profile.role}
-                disabled={saving}
-                onClick={() => {
-                  if (role !== profile.role) setProfile({ ...profile, role, skills: [] });
-                }}
-              >
-                {labels[role]}
-              </Button>
-            ))}
-          </div>
-        )}
-        <fieldset className="space-y-2" disabled={saving}>
-          <legend className="flex w-full justify-between text-sm font-medium">
-            {gt`Skills`}
-            <span className="text-xs text-muted-foreground">{profile.skills.length} / 6</span>
-          </legend>
-          <p className="text-xs leading-relaxed text-muted-foreground">{gt`Selected skills guide new assignments. They grant no account access.`}</p>
-          <div className="divide-y rounded-lg border">
-            {[...new Set([...skills, ...profile.skills])].map((skill) => {
-              const checked = profile.skills.includes(skill);
-              return (
-                <label
-                  key={skill}
-                  className="flex cursor-pointer items-center gap-2.5 px-3 py-2 text-sm hover:bg-muted/40 sm:py-1.5"
-                >
-                  <Checkbox
-                    checked={checked}
-                    disabled={saving || (!checked && profile.skills.length >= 6)}
-                    onCheckedChange={(on) =>
-                      setProfile({
-                        ...profile,
-                        skills: on
-                          ? [...profile.skills, skill]
-                          : profile.skills.filter((s) => s !== skill),
-                      })
-                    }
-                  />
-                  <span className="wrap-anywhere">{skill}</span>
-                  {!skills.includes(skill) && (
-                    <span className="text-xs text-muted-foreground">{gt`Unavailable`}</span>
-                  )}
-                </label>
-              );
-            })}
-          </div>
-          {!skills.length && (
-            <p className="text-sm text-muted-foreground">{gt`No compatible skills installed.`}</p>
-          )}
-        </fieldset>
-      </div>
-      <div className="flex shrink-0 items-center justify-end gap-3 border-t px-5 py-3">
-        {failed && (
-          <p
-            role="alert"
-            className="text-xs text-destructive"
-          >{gt`Couldn’t save. Refresh Captains and try again.`}</p>
-        )}
+    <div className="space-y-2">
+      <input
+        type="file"
+        hidden
+        ref={input}
+        accept="image/jpeg,image/png,image/webp"
+        onChange={(e) => {
+          const file = e.currentTarget.files?.[0];
+          e.currentTarget.value = "";
+          if (file) void choose(file);
+        }}
+      />
+      <button
+        type="button"
+        aria-label={gt`Choose picture`}
+        className="relative flex rounded-2xl"
+        disabled={disabled || decoding}
+        onClick={() => input.current?.click()}
+      >
+        <Picture profile={profile} large />
+        <span className="absolute -end-1 -bottom-1 rounded-full border bg-background p-1">
+          <CameraIcon className="size-3.5" />
+        </span>
+      </button>
+      {profile.avatar && (
         <Button
-          disabled={
-            saving ||
-            decoding ||
-            !name ||
-            duplicate ||
-            profile.skills.some((s) => !skills.includes(s))
-          }
-          onClick={() => onSave({ ...profile, name })}
-        >
-          {saving ? gt`Saving…` : gt`Save profile`}
-        </Button>
-      </div>
-    </>
+          size="sm"
+          variant="ghost"
+          disabled={disabled || decoding}
+          onClick={() => onChange(null)}
+        >{gt`Remove picture`}</Button>
+      )}
+      {badPhoto && (
+        <p
+          role="alert"
+          className="max-w-36 text-xs text-destructive"
+        >{gt`Choose a JPEG, PNG or WebP up to 8 MB.`}</p>
+      )}
+    </div>
   );
 }

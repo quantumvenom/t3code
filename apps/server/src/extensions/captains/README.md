@@ -1,14 +1,17 @@
 # Captains
 
-Open **Captains** above **Threads** in the T3 sidebar. Each heading expands independently. The compass opens the board for the local T3 host, even when a remote thread is selected.
+Expand **Captains** above **Threads** in the T3 sidebar. The headings collapse independently. Choose a Captain to open its conversation on the local T3 host, even when the last thread was remote. Choose any normal thread to return. **+** creates a Captain.
 
-**Profiles** are reusable workers. Select the pencil next to **AGK Controller** to choose a picture, edit its display name, or select installed accounting skills. Save the profile, then select its name to give it an assignment. Use **+** to create another profile and choose its specialty. The specialty is fixed after creation. Captains stores the cropped picture and preferences on the local Hermes board, shared across authorized sessions.
+Send a message to start a three-stage assignment. Each specialist passes its work to an independent reviewer. The Operations Captain receives both handoffs and reports back. Expand a stage to read it, answer a question on the blocked card, or cancel an assignment. Cancellation archives unfinished stages in reverse order. **Crew** lists the handoffs on the current page without covering the composer. **Older messages** pages through the existing board eight assignments at a time. **Latest messages** returns to the most recent page.
+
+## Settings
+
+- **General** saves a display name, description, short alias, cropped image, in-app notifications and specialty. Changing specialty resets the skill choices and selects a separate managed worker for that role. Earlier assignments keep their original workers. Removing a custom Captain requires confirmation and no unfinished assignments. Its historical records and files stay on disk.
+- **Instructions** edits the actual files in `~/.hermes/captains/<profileId>/`. In chat, send `/agents Check the evidence.` to append to `AGENTS.md` or `/crew Flag missing receipts.` to append to `CREW.md`. Both paths check the file version before replacing it. Each file is limited to 8,000 characters. Each new handoff receives a snapshot of both files. Worker output cannot silently rewrite them.
+- **Automations** supports manual runs and daily or weekly schedules using Ubuntu time. Save a template or write a brief, enable it and choose **Run now**. A standing chat carries context from that automation’s last three completed exchanges. A new assignment omits that extra context. Normal chat uses the last three completed exchanges from the Captain’s regular conversation. Hermes can also supply recent one-line summaries by worker role, including shared review and operations workers. Treat the board as one trust boundary.
+- **Environment** shows the local scratch workspace root, gateway, permissions and installed skills. Workers use Kanban for advice on the supplied information. This integration does not connect accounts or fetch new invoices, quotes or release notes. Supply the source material in the brief. Messages, prior context, instructions and skills can reach the configured model provider. Keep secrets out of them.
 
 The Captains worker `captain-agk-controller` is separate from the existing Hermes profile `agk-controller`. Selecting a skill copies only its installed `SKILL.md` into the managed worker. Hermes preloads the selected instructions for new assignments. Skills do not connect accounts, install scripts or change the reviewer’s permissions. Removing a selection stops preloading it on subsequent jobs. The local instruction file remains available for jobs already queued.
-
-Each assignment goes to one specialist, then independent review, then the Operations Captain. The last stage receives both earlier handoffs. A worker can ask for missing information. Answer on the card to resume it. Cancelling archives unfinished stages in reverse order. Completed work remains on the board.
-
-Workers are configured for Kanban work on the information provided. No mailbox, ledger, supplier API, or Git host is connected by this extension. The maintenance specialist reviews pasted changes. It does not fetch updates or merge branches. Briefs and answers are saved in the local Hermes board. During execution the configured Hermes model provider receives those messages and the selected skill instructions. Keep secrets out of both.
 
 ## Install the bridge
 
@@ -16,9 +19,12 @@ From the fork checkout root, run the installer in Ubuntu as the user who owns th
 
 ```sh
 cd apps/server/src/extensions/captains
+# On upgrades, exercise the disposable board before replacing the bridge.
+if test -x ~/.local/share/t3-captains/python; then
+  ~/.local/share/t3-captains/python -I -B test_bridge.py || exit 1
+fi
 sh install.sh
 systemctl --user is-active hermes-gateway.service
-~/.local/share/t3-captains/python -I -B test_bridge.py
 ```
 
 The installer creates the private `t3-captains` board, the managed `captain-*` profiles, and a bridge in `~/.local/share/t3-captains`. It leaves existing profiles intact. Run it again after a bridge change or a Python runtime update. The tests use a disposable database. The T3 server invokes the bridge with fixed arguments in the local WSL distribution named Ubuntu on Windows or directly on Linux.
@@ -29,6 +35,10 @@ Hermes dispatches independently while Ubuntu and the gateway are running. A slee
 
 Use matching fork web and server builds. The Windows installer bundles the T3 server runtime. Hermes and the bridge are separate per-user prerequisites. Once installed, neither server launch path needs this checkout. The existing extension gates request carries the Captains capability. The provider session requires `orchestration:operate`, `terminal:operate`, and `filesystem:read` on this environment. The board is shared by sessions with those permissions. It is separate from T3 thread history.
 
-The panel and HTTP command load on first expansion. You can draft a brief while Hermes responds. Reopening uses the in-memory snapshot and refreshes stale data in the background. Only active work needs a refresh timer. Collapsing Captains stops the timer. Switching threads does not call Hermes. Use Refresh to see changes from another session when idle.
+Opening Captains loads the sidebar on demand. Active work in a visible Captain conversation refreshes every ten seconds. The visible sidebar can also refresh active work on the landing page. Switching to a normal thread, hiding the document or reaching an idle state stops polling. Use **Refresh** for external changes when idle.
 
-Set `T3_FORK_CAPTAINS_ENABLED=off` on the server and restart it to hide the control and deny board requests. The master switch `T3_FORK_EXTENSIONS=off` also disables it. Neither switch cancels queued work. Cancel individual assignments first if needed. Leave the shared gateway running for other profiles.
+## Scheduling and disconnect
+
+The installer registers `t3-captains.service` and `t3-captains.timer` in Ubuntu user systemd. Saving the first enabled schedule starts the timer. The runner checks due rules once per minute and deduplicates by Captain, automation and local date. Disabling or removing the last schedule stops the timer. Missed minutes while the host or gateway is offline are skipped. No public webhook is exposed.
+
+Set `T3_FORK_CAPTAINS_ENABLED=off` or `T3_FORK_EXTENSIONS=off` and restart the T3 server to hide Captains and reject requests. The independent WSL runner honors those flags in its own systemd environment. To also stop scheduled dispatch, disable the rules or run `systemctl --user disable --now t3-captains.timer` in Ubuntu. Already queued work stays in Hermes. Cancel individual assignments first if needed. Leave the shared gateway running for other profiles.

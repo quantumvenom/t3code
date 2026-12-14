@@ -1,5 +1,7 @@
 """Hermes integration checks against a disposable SQLite board, without any workers."""
 from pathlib import Path
+from datetime import datetime, timedelta
+import json
 import sys
 import tempfile
 import unittest
@@ -77,7 +79,7 @@ class BridgeTest(unittest.TestCase):
 
     def test_invalid_profile_cannot_touch_another_worker(self):
         profile = bridge.profiles()["agk-controller"]
-        for change in [dict(id="../controller", revision=-1), dict(role="maintenance"),
+        for change in [dict(id="../controller", revision=-1), dict(role="operations"), dict(alias="../../owner"),
                        dict(skills=["../agk-controller"]), dict(avatar="https://example.com")]:
             with self.assertRaises(ValueError):
                 bridge.save_profile(dict(profile, **change))
@@ -96,6 +98,141 @@ class BridgeTest(unittest.TestCase):
         bridge.handle(dict(action="cancel", id=self.key))
         kb.recompute_ready(self.conn)
         self.assertEqual([r["status"] for r in bridge.stages(self.conn, self.key)], ["archived"] * 3)
+
+    def test_instruction_files_and_context_are_scoped_and_versioned(self):
+        owner = "accounting"
+        read = dict(action="list", profileId=owner)
+        files = bridge.handle(read)["conversation"]["instructions"]
+        for name, document in files.items():
+            text = "# " + name + "\n" + "Keep evidence. " * 250 + "End of " + name
+            write = dict(action="saveInstruction", profileId=owner, file=name,
+                         text=text, version=document["version"])
+            bridge.handle(write)
+            self.assertEqual((bridge.ROOT / "captains" / owner / name).read_text(), text)
+            self.assertEqual(bridge.handle(read)["conversation"]["instructions"][name]["text"], text)
+            for invalid in (write, dict(write, file="../SOUL.md"), dict(write, file="automations.json"),
+                            dict(write, text="x"*8001, version=bridge.instruction(owner,name)["version"])):
+                with self.assertRaises(ValueError):
+                    bridge.handle(invalid)
+        self.assertEqual(bridge.instruction("procurement", "AGENTS.md")["text"], "")
+        bridge.handle(self.start)
+        for row in bridge.stages(self.conn, self.key):
+            context = kb.build_worker_context(self.conn, row["id"])
+            for name in files:
+                self.assertIn("End of " + name, context)
+        self.assertEqual(bridge.handle(read)["conversation"]["entries"][0]["brief"], self.start["brief"])
+
+    def test_external_instruction_links_are_rejected(self):
+        root = bridge.ROOT / "captains" / "accounting"
+        root.mkdir(parents=True)
+        protected = bridge.ROOT / "unrelated.md"
+        protected.write_text("Unrelated")
+        (root / "CREW.md").symlink_to(protected)
+        with self.assertRaises(ValueError):
+            bridge.instruction("accounting", "CREW.md")
+        self.assertEqual(protected.read_text(), "Unrelated")
+
+    def test_legacy_profile_role_edit_keeps_history_and_protects_original_worker(self):
+        key = "agk-controller"
+        legacy = dict(id=key, role="accounting", avatar=None, skills=[], revision=3, name="Original")
+        path = bridge.DIRECTORY / "profiles.json"
+        path.write_text(json.dumps({key: legacy}))
+        old = bridge.profiles()[key]
+        self.assertEqual(old, {**legacy, **bridge.PREFERENCES})
+        bridge.handle(dict(self.start, profileId=key, revision=3))
+        folder = bridge.profile(key + "-as-maintenance")
+        folder.mkdir(parents=True)
+        (folder / ".t3-captains").touch()
+        bridge.save_profile(dict(old, role="maintenance", description="D", alias="jay", notifications=False))
+        result = bridge.handle(dict(self.start, id=str(uuid.uuid4()), role="maintenance",
+                                    profileId=key, revision=4))
+        self.assertEqual([x["steps"][0]["role"] for x in result["conversation"]["entries"]],
+                         ["accounting", "maintenance"])
+        self.assertFalse(bridge.profile(key).exists())
+        self.assertFalse(result["profiles"][0]["notifications"])
+        with self.assertRaises(ValueError):
+            bridge.handle(dict(action="removeProfile", profileId=key, revision=4))
+
+    def test_remove_custom_profile_rejects_open_work_and_keeps_archives(self):
+        key = "p-abc123abc123"
+        folder = bridge.profile(key)
+        folder.mkdir(parents=True)
+        (folder / ".t3-captains").touch()
+        custom = dict(bridge.profiles()["accounting"], id=key, name="Custom")
+        (bridge.DIRECTORY / "profiles.json").write_text(json.dumps({key: custom}))
+        bridge.handle(dict(self.start, profileId=key))
+        remove = dict(action="removeProfile", profileId=key, revision=0)
+        with self.assertRaises(ValueError):
+            bridge.handle(remove)
+        bridge.handle(dict(action="cancel", id=self.key))
+        self.assertEqual(bridge.handle(remove)["jobs"], [])
+        self.assertNotIn(key, bridge.profiles())
+        self.assertEqual(len(bridge.stages(self.conn, self.key)), 3)
+        with self.assertRaises(ValueError):
+            bridge.save_profile(dict(custom, revision=-1))
+
+    def test_schedule_deduplication_manual_runs_and_isolated_context(self):
+        owner = "accounting"
+        now = datetime(2026, 12, 14, 9, 5)
+        rule = dict(id=str(uuid.uuid4()), revision=-1, name="Check PO", instructions="Check PO",
+                    trigger="weekly", weekday=0, time="09:05", target="standing", enabled=True)
+        write = dict(action="saveAutomation", profileId=owner, automation=rule)
+        for change in (dict(time="24:00"), dict(weekday=True), dict(instructions=" "),
+                       dict(target="shell"), dict(enabled=1), dict(extra="x"), dict(trigger="webhook")):
+            with self.assertRaises(ValueError):
+                bridge.handle(dict(write, automation=dict(rule, **change)))
+        bridge.handle(write)
+        bridge.subprocess.run.assert_called_with(
+            ["systemctl", "--user", "enable", "--now", "t3-captains.timer"],
+            timeout=8, check=True, stdout=bridge.subprocess.DEVNULL)
+        with self.assertRaises(ValueError):
+            bridge.handle(write)
+        for wrong in (now - timedelta(minutes=1), now - timedelta(days=1)):
+            bridge.tick(kb, self.conn, wrong)
+        self.assertEqual(bridge.handle(dict(action="list"))["jobs"], [])
+        for _ in range(2):
+            bridge.tick(kb, self.conn, now)
+        result = bridge.handle(dict(action="list", profileId=owner))
+        self.assertEqual(len(result["jobs"]), 1)
+        for row in bridge.stages(self.conn, result["jobs"][0]["id"]):
+            kb.recompute_ready(self.conn)
+            kb.complete_task(self.conn, row["id"], summary="Prior handoff" if row["assignee"] == "captain-operations" else "Checked.")
+        run = dict(action="runAutomation", profileId=owner, automationId=rule["id"], revision=0, id=self.key)
+        bridge.handle(run)
+        first = bridge.stages(self.conn, self.key)[0]["id"]
+        self.assertIn("Prior handoff", kb.build_worker_context(self.conn, first))
+        self.assertEqual(bridge.history(self.conn, owner, "chat"), "")
+        manual = dict(rule, revision=0, trigger="manual", target="assignment")
+        bridge.handle(dict(write, automation=manual))
+        bridge.subprocess.run.assert_called_with(
+            ["systemctl", "--user", "disable", "--now", "t3-captains.timer"],
+            timeout=8, stdout=bridge.subprocess.DEVNULL)
+        bridge.tick(kb, self.conn, now + timedelta(days=7))
+        job = str(uuid.uuid4())
+        result = bridge.handle(dict(run, id=job, revision=1))
+        self.assertEqual(len(result["jobs"]), 3)
+        first = bridge.stages(self.conn, job)[0]["id"]
+        self.assertNotIn("Prior handoff", kb.build_worker_context(self.conn, first))
+        bridge.handle(dict(write, automation=dict(manual, enabled=False, revision=1)))
+        with self.assertRaises(ValueError):
+            bridge.handle(dict(run, revision=2))
+        bridge.handle(dict(action="deleteAutomation", profileId=owner, automationId=rule["id"], revision=2))
+        self.assertEqual(bridge.automations(owner), [])
+
+    def test_paging_keeps_old_assignments_and_owner_replies(self):
+        bridge.handle(self.start)
+        first = bridge.stages(self.conn, self.key)[0]["id"]
+        kb.block_task(self.conn, first, kind="needs_input", reason="Which company?")
+        bridge.handle(dict(action="reply", id=self.key, brief="Example Inc."))
+        for _ in range(8):
+            bridge.handle(dict(self.start, id=str(uuid.uuid4())))
+        read = dict(action="list", profileId="accounting")
+        latest = bridge.handle(read)["conversation"]
+        self.assertTrue(latest["older"])
+        oldest = bridge.handle(dict(read, before=latest["entries"][0]["id"]))["conversation"]
+        self.assertFalse(oldest["older"])
+        self.assertEqual(oldest["entries"][0]["replies"][0]["body"], "Example Inc.")
+        self.assertEqual(bridge.handle(dict(read, profileId="maintenance"))["conversation"]["entries"], [])
 
     def test_diagnostics_are_private(self):
         bridge.handle(self.start)

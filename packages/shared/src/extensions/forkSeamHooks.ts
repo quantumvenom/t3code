@@ -6,6 +6,20 @@ export interface ForkSeamHook {
 }
 
 export const forkSeamHooks: Readonly<Record<string, ReadonlyArray<ForkSeamHook>>> = {
+  "apps/web/src/routes/_chat.index.tsx": [
+    {
+      file: "apps/web/src/routes/_chat.index.tsx",
+      before: "",
+      after: 'import { CaptainLanding } from "../extensions/captains/CaptainLanding";',
+      count: 1,
+    },
+    {
+      file: "apps/web/src/routes/_chat.index.tsx",
+      before: "return <IndexDraftLanding />;",
+      after: "return <CaptainLanding fallback={<IndexDraftLanding />} />;",
+      count: 1,
+    },
+  ],
   "apps/web/src/components/Sidebar.tsx": [
     {
       file: "apps/web/src/components/Sidebar.tsx",

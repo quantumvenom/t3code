@@ -1,7 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { MessagesSquareIcon } from "lucide-react";
+import { Button } from "../../components/ui/button";
+import { MessagesSquareIcon, PlusIcon } from "lucide-react";
 import { lazy, memo, Suspense, useId, useState, type ComponentProps, type ReactNode } from "react";
 import { SidebarContent as ThreadContent } from "../../components/ui/sidebar";
 import { localEnvironmentIdAtom } from "../../state/primaryEnvironment";
@@ -73,9 +74,24 @@ const SectionNavigation = memo(function SectionNavigation({
   const gt = useGT();
   // Keep the panel and its last snapshot in memory only after the first visit.
   const [open, setOpen] = useState<boolean | null>(null);
+  const [creating, setCreating] = useState(false);
   return (
     <>
       <CaptainsButton
+        action={
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            title={gt`New Captain`}
+            aria-label={gt`New Captain`}
+            onClick={() => {
+              setOpen(true);
+              setCreating(true);
+            }}
+          >
+            <PlusIcon />
+          </Button>
+        }
         label={gt`Captains`}
         controls={id + "-captains"}
         expanded={!!open}
@@ -96,7 +112,12 @@ const SectionNavigation = memo(function SectionNavigation({
           <Suspense
             fallback={<div className="h-52" aria-label={gt`Opening Captains…`} aria-busy="true" />}
           >
-            <CaptainsPanel environmentId={environmentId} open={open} />
+            <CaptainsPanel
+              environmentId={environmentId}
+              open={open}
+              creating={creating}
+              onClose={() => setCreating(false)}
+            />
           </Suspense>
         )}
       </div>

@@ -1,28 +1,36 @@
-import type { CaptainBoard, CaptainRequest, CaptainProfile } from "@t3tools/contracts";
+import type { CaptainConversation, CaptainProfile, EnvironmentId } from "@t3tools/contracts";
+import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import {
-  ArrowLeftIcon,
-  ArrowRightIcon,
+  ArrowUpIcon,
   CheckCircle2Icon,
+  ChevronRightIcon,
   ClipboardListIcon,
   CircleIcon,
   CirclePauseIcon,
   CircleDotIcon,
   FileCheck2Icon,
-  PlusIcon,
+  FolderIcon,
   ReceiptTextIcon,
   RefreshCwIcon,
+  Settings2Icon,
   ShipWheelIcon,
+  UsersIcon,
   WrenchIcon,
+  XIcon,
 } from "lucide-react";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
 import { Button } from "../../components/ui/button";
+import { SidebarInset, SidebarTrigger, useSidebarVisibility } from "../../components/ui/sidebar";
 import { Textarea } from "../../components/ui/textarea";
+import { requestConfirmDialog } from "../../confirmDialog";
+import { isElectron } from "../../env";
 import { cn, randomUUID } from "../../lib/utils";
-import { Picture, useLabels, useProfiles } from "./Profiles";
-import captainsMark from "./captains.svg?inline";
-
-type Job = CaptainBoard["jobs"][number];
+import { CaptainSettings } from "./CaptainSettings";
+import { Gateway, Picture, useLabels, useProfiles } from "./Profiles";
+import { useBoard, type BoardRequest } from "./useBoard";
+type Entry = CaptainConversation["entries"][number];
 const icons = {
   procurement: ClipboardListIcon,
   accounting: ReceiptTextIcon,
@@ -33,6 +41,8 @@ const icons = {
 function Status({ value }: { value: string }) {
   const gt = useGT();
   const statuses: Record<string, string> = {
+    triage: gt`Needs attention`,
+    scheduled: gt`Scheduled`,
     ready: gt`Queued`,
     todo: gt`Waiting`,
     running: gt`Running`,
@@ -68,393 +78,467 @@ function Status({ value }: { value: string }) {
   );
 }
 
-export function Queue({
-  jobs,
-  profiles,
-  selected,
-  onSelect,
-  disabled,
-  compact = false,
+function Exchange({
+  entry,
+  profile,
+  request,
+  writing,
+  online,
+  automation,
 }: {
-  jobs: CaptainBoard["jobs"];
-  profiles: readonly CaptainProfile[];
-  selected: string | null;
-  onSelect: (id: string | null) => void;
-  disabled: boolean;
-  compact?: boolean;
+  entry: Entry;
+  profile: CaptainProfile;
+  request: BoardRequest;
+  writing: boolean;
+  online: boolean;
+  automation: string | undefined;
 }) {
   const gt = useGT();
   const labels = useLabels();
+  const [answer, setAnswer] = useState("");
+  const closed = entry.status === "done" || entry.status === "archived";
+  async function cancel() {
+    if (await requestConfirmDialog(gt`Cancel assignment?`, { variant: "destructive" }))
+      await request({ action: "cancel", id: entry.id, profileId: profile.id });
+  }
+  async function reply() {
+    if (
+      await request({ action: "reply", brief: answer.trim(), id: entry.id, profileId: profile.id })
+    )
+      setAnswer("");
+  }
   return (
-    <aside
-      className={
-        compact
-          ? "flex min-h-0 flex-col gap-1"
-          : "flex min-h-0 flex-col gap-3 border-border/70 bg-muted/20 p-3 sm:w-64 sm:border-e"
-      }
-    >
-      {!compact && (
-        <Button variant="outline" disabled={disabled} onClick={() => onSelect(null)}>
-          <PlusIcon />
-          {gt`New assignment`}
-        </Button>
-      )}
-      {!compact && (
-        <div className="flex items-center justify-between px-1 text-xs font-medium text-muted-foreground">
-          <span>{gt`Assignments`}</span>
-          <span className="tabular-nums">{jobs.length}</span>
-        </div>
-      )}
-      <div className="min-h-0 space-y-1 overflow-y-auto">
-        {jobs.length === 0 && (
-          <p className="px-1 text-xs leading-relaxed text-muted-foreground">{gt`Assignments and their handoffs will appear here.`}</p>
-        )}
-        {jobs.map((job) => (
-          <button
-            key={job.id}
-            type="button"
-            aria-current={selected === job.id ? "true" : undefined}
-            disabled={disabled}
-            onClick={() => onSelect(job.id)}
-            className={cn(
-              "flex w-full flex-col gap-1.5 rounded-lg p-2.5 text-start hover:bg-accent/60 focus-visible:inset-ring-2 focus-visible:inset-ring-ring",
-              selected === job.id && "bg-accent",
-            )}
-          >
-            <span className="line-clamp-2 text-sm font-medium wrap-anywhere">{job.title}</span>
-            <span className="flex w-full items-center justify-between gap-1">
-              <Status value={job.status} />
-              <span className="truncate text-xs text-muted-foreground">
-                {profiles.find((p) => p.id === job.profileId)?.name ?? labels[job.role]}
-              </span>
-            </span>
-          </button>
-        ))}
+    <article id={"handoff-" + entry.id} className="space-y-5 py-4">
+      <div className="space-y-1 text-end">
+        <span className="text-xs text-muted-foreground">
+          {automation} {new Date(entry.created * 1000).toLocaleString()}
+        </span>
+        <p className="ms-auto w-fit max-w-[88%] rounded-2xl rounded-ee-md bg-muted px-4 py-2.5 text-start text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere">
+          {entry.brief}
+        </p>
       </div>
-    </aside>
+      <div className="flex items-start gap-3">
+        <Picture profile={profile} />
+        <div className="min-w-0 flex-1 space-y-3">
+          <div className="flex min-h-7 items-center justify-between gap-3">
+            <span className="truncate text-sm font-medium">{profile.name}</span>
+            {!closed && (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={writing}
+                onClick={() => void cancel()}
+              >{gt`Cancel assignment`}</Button>
+            )}
+          </div>
+          <div className="divide-y rounded-xl border bg-card/60">
+            {entry.steps.map((step) => {
+              const Icon = icons[step.role];
+              return (
+                <details
+                  key={step.role}
+                  open={!!step.message && (step.role === "operations" || step.status === "blocked")}
+                  className="group/step"
+                >
+                  <summary
+                    className={cn(
+                      "flex list-none items-center gap-2 px-3 py-2 text-sm",
+                      step.message ? "cursor-pointer hover:bg-muted/40" : "pointer-events-none",
+                    )}
+                    tabIndex={step.message ? 0 : -1}
+                  >
+                    <Icon className="size-4 shrink-0 text-muted-foreground" />
+                    <span className="me-auto truncate">{labels[step.role]}</span>
+                    <Status value={step.status} />
+                    <ChevronRightIcon
+                      className={cn(
+                        "size-3.5 shrink-0 text-muted-foreground group-open/step:rotate-90",
+                        !step.message && "invisible",
+                      )}
+                    />
+                  </summary>
+                  {step.message && (
+                    <p className="px-4 pt-1 pb-4 text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere">
+                      {step.message}
+                    </p>
+                  )}
+                </details>
+              );
+            })}
+          </div>
+          {entry.replies.map((replyText) => (
+            <p
+              key={replyText.id}
+              className="ms-auto w-fit rounded-xl bg-muted px-3 py-2 text-sm whitespace-pre-wrap wrap-anywhere"
+            >
+              {replyText.body}
+            </p>
+          ))}
+          {entry.status === "blocked" && (
+            <div className="space-y-2">
+              <Textarea
+                rows={2}
+                maxLength={6000}
+                value={answer}
+                aria-label={gt`Reply`}
+                disabled={writing}
+                placeholder={gt`Supply the missing information to resume…`}
+                onChange={(e) => setAnswer(e.currentTarget.value)}
+              />
+              <Button
+                size="sm"
+                disabled={!answer.trim() || writing || !online}
+                onClick={() => void reply()}
+              >{gt`Reply and resume`}</Button>
+            </div>
+          )}
+        </div>
+      </div>
+    </article>
   );
 }
-function active(job: Job) {
-  return job.status !== "done" && job.status !== "archived" && job.status !== "blocked";
-}
 
-export function useBoardRefresh(board: CaptainBoard | null, enabled: boolean, reload: () => void) {
-  const shouldRefresh = enabled && !!board?.online && board.jobs.some(active);
-  const refresh = useEffectEvent(() => {
-    if (!document.hidden && shouldRefresh) reload();
-  });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- own a timer and visibility listener only while the visible board has active work.
-  useEffect(() => {
-    if (!shouldRefresh) return;
-    let timer: number | undefined;
-    const stop = () => {
-      if (timer !== undefined) {
-        window.clearInterval(timer);
-        timer = undefined;
-      }
-    };
-    const start = () => {
-      if (timer === undefined && !document.hidden) {
-        timer = window.setInterval(refresh, 10000);
-      }
-    };
-    const onVisibilityChange = () => {
-      if (document.hidden) {
-        stop();
-      } else {
-        refresh();
-        start();
-      }
-    };
-    start();
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    return () => {
-      stop();
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-    };
-  }, [shouldRefresh]);
+function Composer({
+  profile,
+  chat,
+  online,
+  writing,
+  request,
+}: {
+  profile: CaptainProfile;
+  chat: CaptainConversation | null;
+  online: boolean;
+  writing: boolean;
+  request: BoardRequest;
+}) {
+  const gt = useGT();
+  const [draft, setDraft] = useState("");
+  const [saved, setSaved] = useState<string | null>(null);
+  const requestId = useRef<string | null>(null);
+  const value = draft.trim();
+  const command = /^\/(agents|crew)(?:\.md)?(?:\s+|$)/i.exec(value);
+  const file = command?.[1]?.toLowerCase() === "agents" ? "AGENTS.md" : "CREW.md";
+  const instruction = chat?.instructions[file];
+  const addition = command ? value.slice(command[0].length) : "";
+  const text = instruction?.text ? instruction.text + "\n\n" + addition : addition;
+  const enabled =
+    !!chat && !writing && (command ? !!addition && text.length <= 8000 : online && !!value);
+  function change(next: string) {
+    requestId.current = null;
+    setSaved(null);
+    setDraft(next);
+  }
+  async function send() {
+    if (!enabled) return;
+    if (!requestId.current) requestId.current = randomUUID();
+    const ok =
+      command && instruction
+        ? await request({
+            action: "saveInstruction",
+            profileId: profile.id,
+            file,
+            text,
+            version: instruction.version,
+          })
+        : await request({
+            action: "start",
+            id: requestId.current,
+            brief: value,
+            profileId: profile.id,
+            role: profile.role,
+            revision: profile.revision,
+          });
+    if (ok) {
+      change("");
+      if (command) setSaved(file);
+    }
+  }
+  const placeholder = gt`Message ${{ name: profile.name }}`;
+  return (
+    <div className="mx-auto w-full max-w-3xl shrink-0 px-4 pt-2 pb-5">
+      {saved && (
+        <p
+          className="pb-2 text-center text-xs text-success"
+          role="status"
+        >{gt`Saved to ${{ file: saved }}`}</p>
+      )}
+      {command && (
+        <p className="pb-2 text-center text-xs text-muted-foreground" role="status">
+          {text.length > 8000
+            ? gt`This file would exceed 8,000 characters.`
+            : gt`Append these instructions to ${{ file }}`}
+        </p>
+      )}
+      <div className="flex items-end gap-2 rounded-2xl border bg-card p-2 shadow-sm focus-within:border-ring">
+        <textarea
+          rows={1}
+          aria-label={placeholder}
+          placeholder={placeholder}
+          maxLength={6000}
+          value={draft}
+          disabled={writing}
+          className="field-sizing-content max-h-48 min-h-8 min-w-0 flex-1 resize-none px-2 py-1.5 text-sm outline-none placeholder:text-muted-foreground"
+          onChange={(e) => change(e.currentTarget.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              void send();
+            }
+          }}
+        />
+        <Button
+          size="icon-sm"
+          disabled={!enabled}
+          aria-label={command ? gt`Save instructions` : gt`Send message`}
+          onClick={() => void send()}
+        >
+          <ArrowUpIcon />
+        </Button>
+      </div>
+      <p className="mt-2 text-center text-xs text-muted-foreground">{gt`Use /agents or /crew followed by instructions to update the Markdown files.`}</p>
+    </div>
+  );
 }
 
 export default function Captains({
-  board,
-  selected,
-  initialProfile,
-  writing,
-  failed,
-  onSelect,
-  onRequest,
+  environmentId,
+  profileId,
 }: {
-  board: CaptainBoard | null;
-  selected: string | null;
-  initialProfile: string;
-  writing: boolean;
-  failed: boolean;
-  onSelect: (id: string | null) => void;
-  onRequest: (request: CaptainRequest) => Promise<boolean>;
+  environmentId: EnvironmentId;
+  profileId: string;
 }) {
   const gt = useGT();
-  const labels = useLabels();
+  const navigate = useNavigate();
+  const sidebarVisible = useSidebarVisibility();
+  const { board, failed, writing, request, refresh, before } = useBoard(
+    environmentId,
+    true,
+    true,
+    profileId,
+  );
   const profiles = useProfiles(board);
-  const [showQueue, setShowQueue] = useState(false);
-  const [profileId, setProfileId] = useState(initialProfile);
-  const profile = profiles.find((p) => p.id === profileId) ?? profiles[0]!;
-  const role = profile.role;
-  const [draft, setDraft] = useState("");
-  const [reply, setReply] = useState("");
-  const [confirm, setConfirm] = useState(false);
-  const requestId = useRef<string | null>(null);
-  function select(id: string | null) {
-    onSelect(id);
-    setShowQueue(false);
-    setConfirm(false);
-    setReply("");
-  }
-  async function submit(request: Exclude<CaptainRequest, { action: "list" | "saveProfile" }>) {
-    if (!(await onRequest(request))) return;
-    setConfirm(false);
-    setReply("");
-    if (request.action === "start") {
-      setDraft("");
-      requestId.current = null;
-    }
-  }
-
-  const job = board?.jobs.find((j) => j.id === selected);
-  const owner = profiles.find((p) => p.id === job?.profileId);
-  const detail = board?.detail?.id === selected ? board.detail : null;
-  const enabled = board?.online && !writing && !failed && profile.id === profileId;
-  const placeholder = {
-    procurement: gt`Paste the quote, order and receipt details. What should the team check?`,
-    accounting: gt`Include the company, supplier, invoice lines and any allocation questions.`,
-    maintenance: gt`Paste release notes or a diff. Which behavior must stay unchanged?`,
-  };
-  return (
-    <>
-      <header className="flex h-14 shrink-0 items-center gap-2 border-b ps-5 pe-12">
-        <img src={captainsMark} alt="" className="size-6" />
-        <h2 className="text-base font-semibold">{gt`Captains`}</h2>
-        <span
-          className="ms-auto flex items-center gap-1.5 text-xs text-muted-foreground"
-          role="status"
-        >
-          <span
-            className={cn(
-              "size-1.5 rounded-full",
-              !failed && board?.online ? "bg-success" : "bg-muted-foreground",
-            )}
-          />
-          {failed
-            ? gt`Unavailable`
-            : !board
-              ? null
-              : board.online
-                ? gt`Hermes online`
-                : gt`Gateway offline`}
-        </span>
+  const profile = profiles.find((p) => p.id === profileId);
+  const chat = board?.conversation ?? null;
+  const entries = chat?.entries ?? [];
+  const [settings, setSettings] = useState(false);
+  const [crew, setCrew] = useState(false);
+  const viewport = useRef<HTMLDivElement>(null);
+  const pinned = useRef(true);
+  const previous = useRef<string | undefined>(undefined);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep the reader's position while earlier messages are inspected.
+  useLayoutEffect(() => {
+    const node = viewport.current;
+    const lastId = entries.at(-1)?.id;
+    if (node && (pinned.current || previous.current !== lastId))
+      node.scrollTop = before ? 0 : node.scrollHeight;
+    previous.current = lastId;
+  }, [before, entries]);
+  function controls(top: boolean) {
+    return (
+      <div className={cn("flex items-center gap-1.5", !top && "flex-row-reverse")}>
         <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label={gt`Refresh`}
-          disabled={writing}
-          onClick={() =>
-            void onRequest(selected ? { action: "list", id: selected } : { action: "list" })
-          }
+          variant={top ? "ghost" : "outline"}
+          size="sm"
+          aria-pressed={crew}
+          onClick={() => setCrew(!crew)}
         >
-          <RefreshCwIcon />
+          <UsersIcon />
+          {gt`Crew`}
         </Button>
-      </header>
-      {failed && (
-        <div
-          className="border-b bg-warning/10 px-5 py-3 text-sm"
+        <Button
+          variant={top ? "ghost" : "outline"}
+          size="sm"
+          disabled={!chat || writing}
+          onClick={() => setSettings(true)}
+        >
+          <Settings2Icon />
+          {gt`Settings`}
+        </Button>
+      </div>
+    );
+  }
+  const workspace = chat?.workspace;
+  return (
+    <SidebarInset className="h-dvh min-h-0 overflow-hidden">
+      <WorkspacePageHeader electron={isElectron}>
+        {!sidebarVisible && <SidebarTrigger />}
+        {profile && (
+          <div className="flex min-w-0 items-center gap-2">
+            <Picture profile={profile} />
+            <span className="truncate text-sm font-medium">{profile.name}</span>
+          </div>
+        )}
+        <div className="ms-auto flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label={gt`Refresh`}
+            disabled={writing}
+            onClick={() => void refresh(before)}
+          >
+            <RefreshCwIcon />
+          </Button>
+          {controls(true)}
+        </div>
+      </WorkspacePageHeader>
+      {failed && !settings && (
+        <p
           role="alert"
-        >{gt`Couldn’t reach Captains. Check the Ubuntu bridge and your permissions, then refresh to confirm the latest state.`}</div>
+          className="bg-warning/10 px-5 py-2 text-sm"
+        >{gt`Couldn’t reach Captains. Check the Ubuntu bridge and your permissions, then refresh to confirm the latest state.`}</p>
       )}
       {board && !board.online && (
         <p className="border-b px-5 py-2 text-sm">{gt`Start the Hermes gateway in Ubuntu to resume work.`}</p>
       )}
-      <div className="flex min-h-0 flex-1">
-        <div
-          className={cn(
-            "min-h-0 max-sm:w-full sm:flex",
-            showQueue ? "flex [&>aside]:w-full" : "hidden",
-          )}
-        >
-          <Queue
-            jobs={board?.jobs ?? []}
-            profiles={profiles}
-            selected={selected}
-            onSelect={select}
-            disabled={writing}
-          />
+      {!profile ? (
+        <div className="m-auto text-sm text-muted-foreground">
+          {board ? gt`Captain unavailable` : gt`Opening Captains…`}
         </div>
-        <section
-          className={cn(
-            "min-w-0 flex-1 overflow-y-auto px-5 py-5 sm:px-7 sm:py-6",
-            showQueue && "max-sm:hidden",
-          )}
-        >
-          <div className="mb-4 sm:hidden">
-            <Button variant="ghost" size="sm" disabled={writing} onClick={() => setShowQueue(true)}>
-              <ArrowLeftIcon />
-              {gt`Assignments`}
-            </Button>
-          </div>
-          {!selected ? (
-            <div className="space-y-5">
-              <div className="space-y-1">
-                <h3 className="text-lg font-semibold">{gt`New assignment`}</h3>
-                <p className="text-sm text-muted-foreground">{gt`Choose a specialist. An independent reviewer checks the work before the Captain reports back.`}</p>
-              </div>
-              <div className="flex flex-wrap gap-1.5" role="group" aria-label={gt`Profiles`}>
-                {profiles.map((team) => {
-                  return (
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col-reverse md:flex-row">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <div
+              ref={viewport}
+              onScroll={(e) => {
+                const node = e.currentTarget;
+                pinned.current = node.scrollHeight - node.clientHeight - node.scrollTop < 60;
+              }}
+              className="scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto"
+            >
+              <div className="mx-auto max-w-3xl px-5 pb-5">
+                <div className="flex flex-col items-center gap-3 pt-8 pb-7 text-center">
+                  <Picture profile={profile} large />
+                  <div className="max-w-full space-y-1">
+                    <h1 className="text-xl font-semibold tracking-tight wrap-anywhere">
+                      {profile.name}
+                    </h1>
+                    {profile.alias && (
+                      <p className="text-xs text-muted-foreground">@{profile.alias}</p>
+                    )}
+                    {profile.description && (
+                      <p className="max-w-md text-sm wrap-anywhere text-muted-foreground">
+                        {profile.description}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex max-w-full flex-wrap items-center justify-center gap-2 text-xs text-muted-foreground">
+                    <span className="inline-flex max-w-52 items-center gap-1 rounded-md bg-muted/60 px-2 py-1">
+                      <FolderIcon className="size-3.5 shrink-0" />
+                      <span className="truncate">
+                        {workspace?.split("/").slice(-2).join("/") ?? gt`Project`}
+                      </span>
+                    </span>
+                    <span className="rounded-md bg-muted/60 px-2 py-1">{gt`Hermes WSL`}</span>
+                    <Gateway board={board} failed={failed} />
+                  </div>
+                  {controls(false)}
+                </div>
+                {chat?.older && (
+                  <div className="text-center">
                     <Button
-                      key={team.id}
                       size="sm"
-                      variant={profileId === team.id ? "default" : "outline"}
-                      aria-pressed={profileId === team.id}
+                      variant="ghost"
                       disabled={writing}
-                      onClick={() => {
-                        setProfileId(team.id);
-                        requestId.current = null;
-                      }}
-                    >
-                      <Picture profile={team} />
-                      <span className="truncate">{team.name}</span>
-                    </Button>
-                  );
-                })}
+                      onClick={() => void refresh(entries[0]?.id)}
+                    >{gt`Older messages`}</Button>
+                  </div>
+                )}
+                {entries.map((entry) => (
+                  <Exchange
+                    key={entry.id}
+                    profile={profile}
+                    entry={entry}
+                    automation={chat?.automations.find((a) => a.id === entry.thread)?.name}
+                    request={request}
+                    writing={writing}
+                    online={!!board?.online}
+                  />
+                ))}
               </div>
-              {profile.skills.length > 0 && (
-                <p className="text-xs text-muted-foreground">{profile.skills.join(" · ")}</p>
-              )}
-              <div className="space-y-2">
-                <label
-                  htmlFor="captains-brief"
-                  className="text-sm font-medium"
-                >{gt`Assignment brief`}</label>
-                <Textarea
-                  id="captains-brief"
-                  rows={7}
-                  maxLength={6000}
-                  placeholder={placeholder[role]}
-                  value={draft}
-                  disabled={writing}
-                  onChange={(e) => {
-                    setDraft(e.currentTarget.value);
-                    requestId.current = null;
-                  }}
-                />
-                <p className="text-xs leading-relaxed text-muted-foreground">{gt`Advisory only. Workers use the information you provide. They cannot send, post, pay or merge.`}</p>
-              </div>
-              <div className="flex justify-end">
+            </div>
+            {before && (
+              <div className="text-center">
                 <Button
-                  disabled={!enabled || !draft.trim()}
-                  onClick={() => {
-                    if (requestId.current === null) requestId.current = randomUUID();
-                    void submit({
-                      action: "start",
-                      role,
-                      profileId,
-                      revision: profile.revision,
-                      id: requestId.current,
-                      brief: draft.trim(),
-                    });
-                  }}
+                  variant="outline"
+                  size="sm"
+                  disabled={writing}
+                  onClick={() => void refresh()}
+                >{gt`Latest messages`}</Button>
+              </div>
+            )}
+            <Composer
+              profile={profile}
+              chat={chat}
+              writing={writing}
+              online={!!board?.online}
+              request={request}
+            />
+          </div>
+          {crew && (
+            <aside
+              aria-label={gt`Crew`}
+              className="max-h-[32%] shrink-0 overflow-y-auto border-b bg-muted/20 p-3 md:max-h-none md:w-64 md:border-s md:border-b-0"
+            >
+              <div className="mb-3 flex items-center justify-between px-1">
+                <h2 className="text-sm font-medium">{gt`Crew`}</h2>
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label={gt`Close`}
+                  onClick={() => setCrew(false)}
                 >
-                  {writing ? gt`Starting…` : gt`Start assignment`}
-                  <ArrowRightIcon />
+                  <XIcon />
                 </Button>
               </div>
-            </div>
-          ) : detail && job ? (
-            <div className="space-y-5" key={selected}>
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="font-semibold">{owner?.name ?? labels[job.role]}</h3>
-                  <span className="text-xs text-muted-foreground">
-                    {new Date(job.created * 1000).toLocaleString()}
+              {!entries.length && (
+                <p className="text-xs text-muted-foreground">{gt`Assignments and their handoffs will appear here.`}</p>
+              )}
+              {entries.toReversed().map((entry) => (
+                <button
+                  key={entry.id}
+                  type="button"
+                  className="flex w-full flex-col gap-2 rounded-lg p-2.5 text-start hover:bg-accent/60"
+                  onClick={() => {
+                    document
+                      .getElementById("handoff-" + entry.id)
+                      ?.scrollIntoView({ block: "nearest" });
+                  }}
+                >
+                  <span className="line-clamp-2 text-sm wrap-anywhere">{entry.brief}</span>
+                  <Status value={entry.status} />
+                  <span className="flex w-full gap-1">
+                    {entry.steps.map((step) => (
+                      <span
+                        key={step.role}
+                        className={cn(
+                          "h-1 flex-1 rounded-full",
+                          step.status === "done"
+                            ? "bg-success"
+                            : step.status === "running"
+                              ? "bg-info"
+                              : step.status === "blocked"
+                                ? "bg-warning"
+                                : "bg-border",
+                        )}
+                      />
+                    ))}
                   </span>
-                </div>
-                <p className="max-h-40 overflow-y-auto text-sm whitespace-pre-wrap wrap-anywhere">
-                  {detail.brief}
-                </p>
-              </div>
-              <ol className="divide-y border-y">
-                {detail.steps.map((step) => {
-                  const Icon = icons[step.role];
-                  return (
-                    <li key={step.role} className="py-3">
-                      <div className="flex items-center gap-2 text-sm">
-                        <Icon className="size-4 text-muted-foreground" />
-                        <span className="me-auto font-medium">
-                          {step.role === job.role
-                            ? (owner?.name ?? labels[step.role])
-                            : labels[step.role]}
-                        </span>
-                        <Status value={step.status} />
-                      </div>
-                      {step.message && (
-                        <p className="mt-2 ps-6 text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere">
-                          {step.message}
-                        </p>
-                      )}
-                    </li>
-                  );
-                })}
-              </ol>
-              {job.status === "blocked" && (
-                <div className="space-y-2">
-                  <Textarea
-                    aria-label={gt`Reply`}
-                    rows={3}
-                    value={reply}
-                    disabled={writing}
-                    maxLength={6000}
-                    placeholder={gt`Supply the missing information to resume…`}
-                    onChange={(e) => setReply(e.currentTarget.value)}
-                  />
-                  <Button
-                    disabled={!enabled || !reply.trim()}
-                    onClick={() =>
-                      void submit({ action: "reply", id: job.id, brief: reply.trim() })
-                    }
-                  >{gt`Reply and resume`}</Button>
-                </div>
-              )}
-              {job.status !== "done" && job.status !== "archived" && (
-                <div className="flex flex-wrap items-center justify-end gap-2">
-                  {confirm ? (
-                    <>
-                      <Button
-                        disabled={writing}
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setConfirm(false)}
-                      >{gt`Keep running`}</Button>
-                      <Button
-                        disabled={writing}
-                        variant="destructive"
-                        size="sm"
-                        onClick={() => void submit({ action: "cancel", id: job.id })}
-                      >{gt`Confirm cancellation`}</Button>
-                    </>
-                  ) : (
-                    <Button
-                      disabled={writing}
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setConfirm(true)}
-                    >{gt`Cancel assignment`}</Button>
-                  )}
-                </div>
-              )}
-            </div>
-          ) : (
-            <p className="text-sm text-muted-foreground" role="status">{gt`Loading assignment…`}</p>
+                </button>
+              ))}
+            </aside>
           )}
-        </section>
-      </div>
-    </>
+        </div>
+      )}
+      {settings && profile && board && chat && (
+        <CaptainSettings
+          initial={profile}
+          board={board}
+          request={request}
+          writing={writing}
+          onClose={() => setSettings(false)}
+          onRemoved={() => void navigate({ to: "/", replace: true })}
+        />
+      )}
+    </SidebarInset>
   );
 }

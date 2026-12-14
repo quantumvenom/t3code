@@ -33,7 +33,7 @@ export const layer = Layer.succeed(CaptainsService, {
         const args = windows
           ? ["-d", "Ubuntu", "--cd", "~", "--exec", "./" + prefix + "python"]
           : [];
-        args.push("-I", prefix + "bridge.py");
+        args.push("-I", "-B", prefix + "bridge.py");
         if (request.action !== "list") args.push("--write");
         const output = await new Promise<string>((resolve, reject) => {
           const child = NodeChildProcess.execFile(
@@ -45,7 +45,7 @@ export const layer = Layer.succeed(CaptainsService, {
               encoding: "utf8",
               signal,
               timeout: request.action === "list" ? 8000 : 30000,
-              maxBuffer: 512 * 1024,
+              maxBuffer: 4 * 1024 * 1024,
             },
             (error, stdout) => (error ? reject(error) : resolve(stdout)),
           );

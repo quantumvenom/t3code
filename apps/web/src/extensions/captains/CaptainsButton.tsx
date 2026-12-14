@@ -9,15 +9,17 @@ export const CaptainsButton = memo(function CaptainsButton({
   expanded,
   onClick,
   icon,
+  action,
 }: {
   label: string;
   controls: string;
   expanded: boolean;
   onClick: () => void;
   icon: ReactNode;
+  action?: ReactNode;
 }) {
   return (
-    <div className="shrink-0 px-2 py-0.5">
+    <div className="flex shrink-0 items-center gap-1 px-2 py-0.5">
       <SidebarMenuButton
         type="button"
         aria-expanded={expanded}
@@ -25,7 +27,7 @@ export const CaptainsButton = memo(function CaptainsButton({
         aria-label={label}
         isActive={expanded}
         onClick={onClick}
-        className="h-9"
+        className="h-9 min-w-0 flex-1"
       >
         <span className="flex size-5 shrink-0 items-center justify-center">{icon}</span>
         <span className="truncate font-semibold tracking-tight">{label}</span>
@@ -36,6 +38,7 @@ export const CaptainsButton = memo(function CaptainsButton({
           )}
         />
       </SidebarMenuButton>
+      {action}
     </div>
   );
 });

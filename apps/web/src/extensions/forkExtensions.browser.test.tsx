@@ -119,6 +119,7 @@ it("honors startup build flags in the footer, launchers, persisted tabs and nati
         characterData: true,
       });
     try {
+      using intervals = vi.spyOn(window, "setInterval");
       await screen.getByText("Thread other", { exact: true }).first().click();
       await vi.waitFor(() => expect(screen.router.state.location.pathname).toContain("/other"));
       await screen.getByText("Thread thread", { exact: true }).first().click();
@@ -128,6 +129,7 @@ it("honors startup build flags in the footer, launchers, persisted tabs and nati
         headings[1],
       );
       expect(mutations).toEqual([]);
+      expect(intervals.mock.calls.filter(([, delay]) => delay === 10000)).toEqual([]);
       expect(transport.calls).toEqual([{ action: "list" }]);
     } finally {
       observer.disconnect();
@@ -297,6 +299,7 @@ it("holds cold persisted Traces until the first authoritative enabled or disable
 const exampleBoard: CaptainBoard = {
   online: true,
   detail: null,
+  conversation: null,
   jobs: [],
   profiles: [
     {
@@ -304,6 +307,9 @@ const exampleBoard: CaptainBoard = {
       name: "AGK Controller",
       role: "accounting",
       avatar: null,
+      description: "",
+      alias: "",
+      notifications: true,
       skills: [],
       revision: 0,
     },
@@ -315,34 +321,9 @@ const exampleBoard: CaptainBoard = {
   },
 };
 
-it("requests Hermes only after opening Captains and shows the specialist handoff", async () => {
+it("requests Hermes only after opening Captains and preserves thread search and scroll", async () => {
   using _environment = installFakeEnvironment([]);
-  const connection = Promise.withResolvers<CaptainBoard>();
-  using transport = boardTransport(async (input) => {
-    if (input.action !== "start") return connection.promise;
-    return {
-      ...exampleBoard,
-      jobs: [
-        {
-          id: input.id,
-          role: input.role,
-          profileId: input.profileId ?? input.role,
-          title: input.brief,
-          status: "running",
-          created: 1797118758,
-        },
-      ],
-      detail: {
-        id: input.id,
-        brief: input.brief,
-        steps: [
-          { role: input.role, status: "done", message: "Two units disputed." },
-          { role: "review", status: "running", message: null },
-          { role: "operations", status: "todo", message: null },
-        ],
-      },
-    };
-  });
+  using transport = boardTransport(async () => exampleBoard);
   const sidebar = () => (
     <SidebarProvider>
       <div className="flex h-150 w-72 flex-col bg-sidebar">
@@ -382,37 +363,14 @@ it("requests Hermes only after opening Captains and shows the specialist handoff
   await expect.element(threads).toHaveAttribute("aria-expanded", "true");
   await expect.element(search).toBeVisible();
   expect(savedInput.checkVisibility()).toBe(true);
-  await screen.getByRole("button", { name: "AGK Controller", exact: true }).click();
-  await vi.waitFor(() => expect(transport.calls).toEqual([{ action: "list" }]));
-  await expect
-    .element(page.getByRole("dialog").getByRole("button", { name: "AGK Controller" }))
-    .toHaveAttribute("aria-pressed", "true");
-  await page.getByLabelText("Assignment brief").fill("Compare the invoice to the receipt.");
-  await expect.element(page.getByRole("button", { name: "Start assignment" })).toBeDisabled();
-  connection.resolve(exampleBoard);
-  await expect.element(page.getByRole("dialog").getByText("Hermes online")).toBeVisible();
-  await page.getByRole("button", { name: "Start assignment" }).click();
-  await expect.element(page.getByText("Two units disputed.")).toBeVisible();
-  await expect.element(page.getByText("Independent review")).toBeVisible();
-  await expect.element(page.getByText("Operations Captain")).toBeVisible();
-  expect(transport.calls.at(-1)).toEqual({
-    action: "start",
-    id: expect.any(String),
-    role: "accounting",
-    profileId: "agk-controller",
-    revision: 0,
-    brief: "Compare the invoice to the receipt.",
-  });
-  await page.getByRole("button", { name: "Close", exact: true }).click();
-  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
-  await expect.element(screen.getByText("Compare the invoice to the receipt.")).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "AGK Controller" })).toBeVisible();
+  await expect.element(screen.getByText("Hermes online")).toBeVisible();
   await screen.getByRole("button", { name: "Captains" }).click();
   await expect
     .element(screen.getByRole("button", { name: "Captains" }))
     .toHaveAttribute("aria-expanded", "false");
   await expect.element(search).toBeVisible();
   await screen.getByRole("button", { name: "Captains" }).click();
-  await expect.element(screen.getByText("Compare the invoice to the receipt.")).toBeVisible();
   await threads.click();
   expect(savedInput.checkVisibility()).toBe(false);
   await expect.element(screen.getByText("Hermes online")).toBeVisible();
@@ -421,53 +379,155 @@ it("requests Hermes only after opening Captains and shows the specialist handoff
   expect(search.element()).toBe(savedInput);
   expect(viewport.scrollTop).toBe(120);
   await expect.element(search).toHaveValue("retain me");
-  expect(transport.calls).toHaveLength(2);
+  expect(transport.calls).toEqual([{ action: "list" }]);
 });
 
-it("persists the selected worker picture and skills and uses that profile for a new job", async () => {
+it("opens persistent Captain chat in the main pane and stops polling on the return to Threads", async () => {
   if (!captainsEnabled) return;
-
-  using _environment = installFakeEnvironment([]);
+  using _environment = installFakeEnvironment([
+    threadWithHistory("thread", 1),
+    threadWithHistory("other", 1),
+  ]);
+  const profileId = "agk-controller";
+  const empty = { text: "", version: "a".repeat(64) };
+  let conversation: NonNullable<CaptainBoard["conversation"]> = {
+    profileId,
+    workspace: "/home/test/.hermes/kanban/boards/t3-captains/workspaces",
+    instructions: { "AGENTS.md": empty, "CREW.md": empty },
+    automations: [],
+    entries: [],
+    older: false,
+  };
   let board = exampleBoard;
   using transport = boardTransport(async (input) => {
-    if (input.action === "saveProfile") {
+    if (input.action === "saveProfile")
       board = { ...board, profiles: [{ ...input.profile, revision: 1 }] };
+    if (input.action === "saveInstruction")
+      conversation = {
+        ...conversation,
+        instructions: {
+          ...conversation.instructions,
+          [input.file]: { text: input.text, version: "b".repeat(64) },
+        },
+      };
+    if (input.action === "saveAutomation")
+      conversation = { ...conversation, automations: [{ ...input.automation, revision: 0 }] };
+    if (input.action === "start") {
+      const job = {
+        id: input.id,
+        role: input.role,
+        profileId,
+        title: input.brief,
+        status: "running" as const,
+        created: 1797118758,
+      };
+      board = { ...board, jobs: [job] };
+      conversation = {
+        ...conversation,
+        entries: [
+          {
+            id: job.id,
+            created: job.created,
+            brief: input.brief,
+            status: job.status,
+            thread: "chat",
+            replies: [],
+            steps: [
+              { role: input.role, status: "done", message: "Two units disputed." },
+              { role: "review", status: "running", message: null },
+              { role: "operations", status: "todo", message: null },
+            ],
+          },
+        ],
+      };
     }
-    return board;
+    return {
+      ...board,
+      conversation: input.action === "list" && !input.profileId ? null : conversation,
+    };
   });
-  await using screen = await renderConnected(
-    <SidebarProvider>
-      <div className="flex h-150 w-72 flex-col bg-sidebar">
-        <SidebarContent>
-          <span>Thread</span>
-        </SidebarContent>
-      </div>
-    </SidebarProvider>,
-  );
-  await screen.getByRole("button", { name: "Captains" }).click();
-  await screen.getByRole("button", { name: "Edit profile · AGK Controller" }).click();
+  await using screen = await mountThread();
+  await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+  await screen.getByRole("button", { name: "Captains", exact: true }).click();
+  await screen.getByRole("button", { name: "AGK Controller", exact: true }).click();
+  const chat = page
+    .getByRole("main")
+    .filter({ has: page.getByRole("heading", { name: "AGK Controller" }) });
+  await expect.element(chat.getByRole("heading", { name: "AGK Controller" })).toBeVisible();
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  const settings = chat.getByRole("button", { name: "Settings", exact: true }).first();
+  await settings.click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByText("agk-qbo-controller").click();
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = 16;
   const image = await new Promise<Blob>((resolve) => canvas.toBlob((blob) => resolve(blob!)));
   const input = dialog.element().querySelector<HTMLInputElement>('input[type="file"]')!;
   await userEvent.upload(input, new File([image], "avatar.png", { type: "image/png" }));
+  await expect.element(dialog.getByRole("button", { name: "Remove picture" })).toBeVisible();
+  await dialog.getByRole("button", { name: "Environment" }).click();
+  await dialog.getByText("agk-qbo-controller").click();
   await dialog.getByRole("button", { name: "Save profile" }).click();
   await expect.element(dialog).not.toBeInTheDocument();
   expect(board.profiles[0]?.avatar).toMatch(/^data:image\/jpeg;base64,/);
   expect(board.profiles[0]?.skills).toEqual(["agk-qbo-controller"]);
-  await screen.getByRole("button", { name: "AGK Controller", exact: true }).click();
-  await expect.element(dialog.getByText("agk-qbo-controller")).toBeVisible();
-  await dialog.getByLabelText("Assignment brief").fill("Example");
-  await dialog.getByRole("button", { name: "Start assignment" }).click();
-  await vi.waitFor(() =>
-    expect(transport.calls.at(-1)).toMatchObject({
-      action: "start",
-      profileId: "agk-controller",
-      revision: 1,
-    }),
+  await settings.click();
+  await dialog.getByRole("button", { name: "Instructions" }).click();
+  await dialog.getByRole("button", { name: "Write it yourself" }).click();
+  await dialog.getByLabelText("AGENTS.md").fill("Check the evidence.");
+  await dialog.getByRole("button", { name: "CREW.md" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Cancel" }).click();
+  await expect.element(dialog.getByLabelText("AGENTS.md")).toHaveValue("Check the evidence.");
+  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await expect.element(dialog.getByText("Markdown")).toBeVisible();
+  await dialog.getByRole("button", { name: "Automations" }).click();
+  await dialog.getByRole("button", { name: "Daily invoice & PO check" }).click();
+  await dialog.getByRole("button", { name: "Manual run" }).click();
+  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await expect.element(dialog.getByRole("button", { name: "Run now" })).toBeVisible();
+  expect(conversation.automations[0]?.trigger).toBe("manual");
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  const composer = chat.getByLabelText("Message AGK Controller");
+  await composer.fill("/agents Cite the source.");
+  await chat.getByRole("button", { name: "Save instructions" }).click();
+  await expect.element(chat.getByText("Saved to AGENTS.md")).toBeVisible();
+  expect(conversation.instructions["AGENTS.md"].text).toEqual(
+    "Check the evidence.\n\nCite the source.",
   );
+  await composer.fill("Compare the invoice to the receipt.");
+  using _timers = fakeTimers({ shouldAdvanceTime: true });
+  using starts = vi.spyOn(window, "setInterval");
+  using stops = vi.spyOn(window, "clearInterval");
+  await chat.getByRole("button", { name: "Send message" }).click();
+  await expect.element(chat.getByText("Operations Captain")).toBeVisible();
+  await expect.element(chat.getByText("Independent review")).toBeVisible();
+  await chat.getByText("Accounting", { exact: true }).click();
+  await expect.element(chat.getByText("Two units disputed.")).toBeVisible();
+  expect(transport.calls.at(-1)).toEqual({
+    action: "start",
+    id: expect.any(String),
+    profileId,
+    role: "accounting",
+    revision: 1,
+    brief: "Compare the invoice to the receipt.",
+  });
+  await chat.getByRole("button", { name: "Crew", exact: true }).first().click();
+  await expect.element(chat.getByRole("complementary", { name: "Crew" })).toBeVisible();
+  await expect.element(composer).toBeVisible();
+  const count = transport.calls.length;
+  const pollIndex = starts.mock.calls.findIndex(([, delay]) => delay === 10000);
+  expect(pollIndex).toBeGreaterThanOrEqual(0);
+  const poll = starts.mock.results[pollIndex]!.value;
+  await vi.advanceTimersByTimeAsync(10500);
+  await vi.waitFor(() => expect(transport.calls).toHaveLength(count + 1));
+  await screen.getByText("Thread other", { exact: true }).first().click();
+  await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+  await screen.getByText("Thread thread", { exact: true }).first().click();
+  await vi.advanceTimersByTimeAsync(25000);
+  expect(transport.calls).toHaveLength(count + 1);
+  expect(stops).toHaveBeenCalledWith(poll);
+  expect(starts.mock.calls.filter(([, delay]) => delay === 10000)).toHaveLength(1);
+  await screen.getByRole("button", { name: "AGK Controller", exact: true }).click();
+  await expect.element(chat.getByText("Independent review")).toBeVisible();
 });
 
 it("stops Captains polling when the application sidebar or document is hidden", async () => {

@@ -164,6 +164,32 @@ it.effect(
       }
       scopes = new Set(["filesystem:read", "orchestration:operate", "terminal:operate"]);
       expect((yield* captain('{"action":"cancel","id":"../board"}')).status).toBe(400);
+      const invalid = [
+        {
+          action: "saveInstruction",
+          profileId: "accounting",
+          file: "../SOUL.md",
+          version: "a".repeat(64),
+          text: "test",
+        },
+        {
+          action: "saveInstruction",
+          profileId: "accounting",
+          file: "CREW.md",
+          version: "a".repeat(64),
+          text: "a".repeat(8001),
+        },
+        { action: "list", command: "unexpected" },
+        {
+          action: "runAutomation",
+          profileId: "../accounting",
+          automationId: "1",
+          id: "2",
+          revision: 0,
+        },
+      ];
+      for (const request of invalid)
+        expect((yield* captain(JSON.stringify(request))).status).toBe(400);
       for (const flag of ["T3_FORK_EXTENSIONS", "T3_FORK_CAPTAINS_ENABLED"]) {
         vi.stubEnv(flag, "off");
         expect((yield* captain('{"action":"list"}')).status).toBe(503);

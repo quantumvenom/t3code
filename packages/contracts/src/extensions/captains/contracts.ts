@@ -1,3 +1,4 @@
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
 import * as HttpApiSchema from "effect/http-api/HttpApiSchema";
@@ -20,7 +21,10 @@ const profile = Schema.Struct({
   id: workerId,
   name: Schema.String.check(Schema.isMaxLength(48), Schema.isPattern(/\S/)),
   role: specialist,
-  revision: Schema.Int,
+  description: Schema.String.check(Schema.isMaxLength(320)),
+  alias: Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_-]{0,32}$/)),
+  notifications: Schema.Boolean,
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(-1)),
   avatar: Schema.NullOr(
     Schema.String.check(
       Schema.isMaxLength(12000),
@@ -30,8 +34,45 @@ const profile = Schema.Struct({
   skills: Schema.Array(skill).check(Schema.isMaxLength(6)),
 });
 export type CaptainProfile = typeof profile.Type;
-export const CaptainRequest = Schema.Union([
-  Schema.Struct({ action: Schema.Literal("list"), id: Schema.optionalKey(jobId) }),
+const automation = Schema.Struct({
+  id: jobId,
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(-1)),
+  name: Schema.String.check(Schema.isMaxLength(80), Schema.isPattern(/\S/)),
+  instructions: brief,
+  trigger: Schema.Literals(["manual", "daily", "weekly"]),
+  time: Schema.String.check(Schema.isPattern(/^(?:[01]\d|2[0-3]):[0-5]\d$/)),
+  weekday: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 6 })),
+  target: Schema.Literals(["standing", "assignment"]),
+  enabled: Schema.Boolean,
+});
+export type CaptainAutomation = typeof automation.Type;
+const instruction = Schema.Struct({
+  version: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+  text: Schema.String.check(Schema.isMaxLength(8000)),
+});
+const saved = { profileId: workerId, revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) };
+const request = Schema.Union([
+  Schema.Struct({
+    action: Schema.Literal("list"),
+    id: Schema.optionalKey(jobId),
+    profileId: Schema.optionalKey(workerId),
+    before: Schema.optionalKey(jobId),
+  }),
+  Schema.Struct({ action: Schema.Literal("removeProfile"), ...saved }),
+  Schema.Struct({
+    action: Schema.Literal("saveInstruction"),
+    profileId: workerId,
+    file: Schema.Literals(["AGENTS.md", "CREW.md"]),
+    ...instruction.fields,
+  }),
+  Schema.Struct({ action: Schema.Literal("saveAutomation"), profileId: workerId, automation }),
+  Schema.Struct({ action: Schema.Literal("deleteAutomation"), ...saved, automationId: jobId }),
+  Schema.Struct({
+    action: Schema.Literal("runAutomation"),
+    ...saved,
+    automationId: jobId,
+    id: jobId,
+  }),
   Schema.Struct({ action: Schema.Literal("saveProfile"), profile }),
   Schema.Struct({
     action: Schema.Literal("start"),
@@ -41,41 +82,86 @@ export const CaptainRequest = Schema.Union([
     profileId: Schema.optionalKey(workerId),
     revision: Schema.optionalKey(Schema.Int),
   }),
-  Schema.Struct({ action: Schema.Literal("reply"), id: jobId, brief }),
-  Schema.Struct({ action: Schema.Literal("cancel"), id: jobId }),
+  Schema.Struct({
+    action: Schema.Literal("reply"),
+    profileId: Schema.optionalKey(workerId),
+    id: jobId,
+    brief,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("cancel"),
+    profileId: Schema.optionalKey(workerId),
+    id: jobId,
+  }),
 ]);
+// The HTTP codec otherwise silently drops extra properties, including nested rule fields.
+const decodeRequest = Schema.decodeUnknownOption(request, { onExcessProperty: "error" });
+export const CaptainRequest = Schema.Unknown.check(
+  Schema.makeFilter((value) => Option.isSome(decodeRequest(value))),
+).pipe(Schema.decodeTo(request));
 export type CaptainRequest = typeof CaptainRequest.Type;
 
+const status = Schema.Literals([
+  "ready",
+  "todo",
+  "running",
+  "review",
+  "blocked",
+  "triage",
+  "scheduled",
+  "done",
+  "archived",
+]);
+const output = Schema.String.check(Schema.isMaxLength(12000));
 const step = Schema.Struct({
   role: Schema.Literals(["accounting", "procurement", "maintenance", "review", "operations"]),
-  status: Schema.String,
-  message: Schema.NullOr(Schema.String),
+  status,
+  message: Schema.NullOr(output),
 });
+const detail = Schema.Struct({
+  id: jobId,
+  brief: output,
+  steps: Schema.Array(step).check(Schema.isMinLength(3), Schema.isMaxLength(3)),
+});
+const conversation = Schema.Struct({
+  profileId: workerId,
+  workspace: Schema.String.check(Schema.isMaxLength(4096)),
+  instructions: Schema.Struct({ "AGENTS.md": instruction, "CREW.md": instruction }),
+  automations: Schema.Array(automation).check(Schema.isMaxLength(12)),
+  entries: Schema.Array(
+    Schema.Struct({
+      ...detail.fields,
+      created: Schema.Int,
+      status,
+      thread: Schema.Union([Schema.Literals(["assignment", "chat"]), jobId]),
+      replies: Schema.Array(Schema.Struct({ id: Schema.Int, body: output })).check(
+        Schema.isMaxLength(6),
+      ),
+    }),
+  ).check(Schema.isMaxLength(8)),
+  older: Schema.Boolean,
+});
+export type CaptainConversation = typeof conversation.Type;
 export const CaptainBoard = Schema.Struct({
   online: Schema.Boolean,
   profiles: Schema.Array(profile).check(Schema.isMaxLength(16)),
   availableSkills: Schema.Struct({
-    accounting: Schema.Array(skill),
-    procurement: Schema.Array(skill),
-    maintenance: Schema.Array(skill),
+    accounting: Schema.Array(skill).check(Schema.isMaxLength(32)),
+    procurement: Schema.Array(skill).check(Schema.isMaxLength(32)),
+    maintenance: Schema.Array(skill).check(Schema.isMaxLength(32)),
   }),
   jobs: Schema.Array(
     Schema.Struct({
       id: jobId,
-      title: Schema.String,
+      title: Schema.String.check(Schema.isMaxLength(192)),
       profileId: workerId,
       role: specialist,
-      status: Schema.String,
-      created: Schema.Number,
+      status,
+      created: Schema.Int,
     }),
   ).check(Schema.isMaxLength(80)),
-  detail: Schema.NullOr(
-    Schema.Struct({
-      id: jobId,
-      brief: Schema.String,
-      steps: Schema.Array(step).check(Schema.isMaxLength(3)),
-    }),
-  ),
+  conversation: Schema.NullOr(conversation),
+  detail: Schema.NullOr(detail),
 });
 export type CaptainBoard = typeof CaptainBoard.Type;
 export class CaptainsUnavailable extends Schema.TaggedError<CaptainsUnavailable>()(
