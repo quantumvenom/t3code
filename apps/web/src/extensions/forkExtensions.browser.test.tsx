@@ -549,15 +549,182 @@ it("orders overlapping sidebar and chat reads and discards a completion after ch
   expect(notifications).not.toHaveBeenCalled();
 });
 
-it("reuses a manual automation ID after a lost response until the run is confirmed", async () => {
+it("revalidates a remounted Captain chat and sidebar when a write commits after switching away", async () => {
+  if (!captainsEnabled) return;
+  using _environment = installFakeEnvironment([]);
+  const commit = Promise.withResolvers<void>();
+  let committed: CaptainBoard | null = null;
+  const emptyBoard = (profileId: string): CaptainBoard => ({
+    ...exampleBoard,
+    jobs: [],
+    conversation: {
+      profileId,
+      workspace: "/home/test/.hermes/kanban/boards/t3-captains/workspaces",
+      instructions: {
+        "AGENTS.md": { text: "", version: "a".repeat(64) },
+        "CREW.md": { text: "", version: "a".repeat(64) },
+      },
+      automations: [],
+      entries: [],
+      older: false,
+    },
+  });
+  using transport = boardTransport(async (input) => {
+    if (input.action === "start") {
+      await commit.promise;
+      committed = chatBoard("agk-controller", "running");
+      return committed;
+    }
+    if (committed && input.action === "list" && input.profileId === "agk-controller")
+      return committed;
+    return emptyBoard(
+      input.action === "list" ? (input.profileId ?? "agk-controller") : "agk-controller",
+    );
+  });
+  function Switchable({ profileId }: { profileId: string }) {
+    const { board } = useBoard(ENVIRONMENT_ID, false, false);
+    return (
+      <SidebarProvider>
+        <div data-testid="sidebar-status">{board?.jobs[0]?.status ?? "empty"}</div>
+        <Captains key={profileId} environmentId={ENVIRONMENT_ID} profileId={profileId} />
+      </SidebarProvider>
+    );
+  }
+  await using screen = await renderConnected(<Switchable profileId="agk-controller" />);
+  const composer = screen.getByLabelText("Message AGK Controller");
+  await expect.element(composer).toBeVisible();
+  await composer.fill("Verify vendor invoice");
+  await screen.getByRole("button", { name: "Send message" }).click();
+  await vi.waitFor(() => expect(transport.calls.some((c) => c.action === "start")).toBe(true));
+
+  // Switch AGK -> Procurement -> AGK before the write finishes.
+  await screen.rerender(<Switchable profileId="procurement" />);
+  await expect.element(screen.getByLabelText("Message Procurement")).toBeVisible();
+  await screen.rerender(<Switchable profileId="agk-controller" />);
+  await expect.element(screen.getByTestId("sidebar-status")).toHaveTextContent("empty");
+
+  // Commit the in-flight write; both sidebar and remounted AGK chat must reflect it.
+  commit.resolve();
+  await expect.element(screen.getByTestId("sidebar-status")).toHaveTextContent("running");
+  await expect.element(screen.getByText("Verify vendor invoice")).toBeVisible();
+});
+
+it("keeps newer writes ahead of late unmounted writes and revalidates chats revealed after hidden commits", async () => {
+  if (!captainsEnabled) return;
+  using _environment = installFakeEnvironment([]);
+  const writes = [
+    Promise.withResolvers<CaptainBoard>(),
+    Promise.withResolvers<CaptainBoard>(),
+    Promise.withResolvers<CaptainBoard>(),
+  ];
+  let latest: CaptainBoard = chatBoard("agk-controller", "blocked");
+  let writeIndex = 0;
+  using transport = boardTransport(async (input) => {
+    if (input.action === "cancel") return writes[writeIndex++]!.promise;
+    return latest;
+  });
+  const pendingWrites: Promise<boolean>[] = [];
+  function FirstWriter() {
+    const first = useBoard(ENVIRONMENT_ID, false, false, "procurement");
+    return (
+      <button
+        type="button"
+        onClick={() =>
+          pendingWrites.push(
+            first.request({
+              action: "cancel",
+              id: "11111111-2222-3333-4444-555555555555",
+            }),
+          )
+        }
+      >
+        Write first
+      </button>
+    );
+  }
+  function Harness({ showFirst, secondVisible }: { showFirst: boolean; secondVisible: boolean }) {
+    const sidebar = useBoard(ENVIRONMENT_ID, false, false);
+    const second = useBoard(ENVIRONMENT_ID, secondVisible, false, "agk-controller");
+    return (
+      <>
+        <div data-testid="sidebar-state">{sidebar.board?.jobs[0]?.status ?? "none"}</div>
+        <div data-testid="second-state">{second.board?.jobs[0]?.status ?? "none"}</div>
+        {showFirst && <FirstWriter />}
+        <button
+          type="button"
+          onClick={() =>
+            pendingWrites.push(
+              second.request({
+                action: "cancel",
+                id: "11111111-2222-3333-4444-555555555555",
+              }),
+            )
+          }
+        >
+          Write second
+        </button>
+      </>
+    );
+  }
+  await using screen = await renderConnected(<Harness showFirst secondVisible />);
+  await expect.element(screen.getByTestId("second-state")).toHaveTextContent("blocked");
+
+  // Start write 1, unmount its caller, start newer write 2, then resolve write 1 before write 2.
+  await screen.getByRole("button", { name: "Write first" }).click();
+  await vi.waitFor(() => expect(writeIndex).toBe(1));
+  await screen.rerender(<Harness showFirst={false} secondVisible={false} />);
+  await screen.getByRole("button", { name: "Write second" }).click();
+  await vi.waitFor(() => expect(writeIndex).toBe(2));
+
+  await act(async () => {
+    writes[0]!.resolve(chatBoard("agk-controller", "running"));
+    await pendingWrites[0];
+  });
+  await act(async () => {
+    writes[1]!.resolve(chatBoard("agk-controller", "done"));
+    await pendingWrites[1];
+  });
+  // Newer write 2 ("done") must NOT be superseded by late unmounted write 1 ("running").
+  await expect.element(screen.getByTestId("sidebar-state")).toHaveTextContent("done");
+
+  // Now simulate a hidden chat receiving a cross-mount write commit, then revealing within 15s.
+  latest = chatBoard("agk-controller", "done");
+  await screen.rerender(<Harness showFirst secondVisible />);
+  await expect.element(screen.getByTestId("second-state")).toHaveTextContent("done");
+  await screen.rerender(<Harness showFirst secondVisible={false} />);
+  const callsBeforeHiddenCommit = transport.calls.length;
+  latest = chatBoard("agk-controller", "running");
+  await screen.getByRole("button", { name: "Write first" }).click();
+  await vi.waitFor(() => expect(writeIndex).toBe(3));
+  await screen.rerender(<Harness showFirst={false} secondVisible={false} />);
+  await act(async () => {
+    writes[2]!.resolve(latest);
+    await pendingWrites[2];
+  });
+  // While hidden, no extra list request fires yet.
+  expect(
+    transport.calls.slice(callsBeforeHiddenCommit).filter((c) => c.action === "list"),
+  ).toHaveLength(0);
+  // Revealing the chat immediately within 15s revalidates and shows "running".
+  await screen.rerender(<Harness showFirst={false} secondVisible />);
+  await expect.element(screen.getByTestId("second-state")).toHaveTextContent("running");
+});
+
+it("reuses a manual automation ID after a lost response until the run is confirmed or edited", async () => {
   if (!captainsEnabled) return;
   using _environment = installFakeEnvironment([]);
   const board = chatBoard("agk-controller", "done");
   const runs: string[] = [];
+  let revision = 0;
+  let instructions = "Review order";
   using _transport = boardTransport(async (input) => {
+    if (input.action === "saveAutomation") {
+      revision += 1;
+      instructions = input.automation.instructions;
+    }
     if (input.action === "runAutomation") {
       runs.push(input.id);
-      if (runs.length === 1) throw new Error("Lost run response");
+      if (runs.length === 1 || runs.length === 3) throw new Error("Lost run response");
     }
     return {
       ...board,
@@ -566,9 +733,9 @@ it("reuses a manual automation ID after a lost response until the run is confirm
         automations: [
           {
             id: "33333333-2222-3333-4444-555555555555",
-            revision: 0,
+            revision,
             name: "Review",
-            instructions: "Review order",
+            instructions,
             trigger: "manual",
             enabled: true,
             weekday: 0,
@@ -585,9 +752,12 @@ it("reuses a manual automation ID after a lost response until the run is confirm
     </SidebarProvider>,
   );
   const dialog = page.getByRole("dialog");
-  async function run() {
+  async function openAutomations() {
     await screen.getByRole("button", { name: "Settings", exact: true }).first().click();
     await dialog.getByRole("button", { name: "Automations" }).click();
+  }
+  async function run() {
+    await openAutomations();
     await dialog.getByRole("button", { name: "Run now" }).click();
   }
   await run();
@@ -598,10 +768,17 @@ it("reuses a manual automation ID after a lost response until the run is confirm
   await expect.element(dialog).not.toBeInTheDocument();
   expect(runs).toHaveLength(2);
   expect(runs[1]).toBe(runs[0]);
+
+  // Fail once on revision 0, edit instructions to revision 1, and verify a fresh ID is used.
   await run();
+  await expect.element(dialog.getByRole("alert")).toBeVisible();
+  await dialog.getByRole("button", { name: /^Review/ }).click();
+  await dialog.getByLabelText("Instructions", { exact: true }).fill("Review updated order");
+  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await dialog.getByRole("button", { name: "Run now" }).click();
   await expect.element(dialog).not.toBeInTheDocument();
-  expect(runs).toHaveLength(3);
-  expect(runs[2]).not.toBe(runs[0]);
+  expect(runs).toHaveLength(4);
+  expect(runs[3]).not.toBe(runs[2]);
 });
 
 it("prefills all three automation briefs in the selected language", async () => {

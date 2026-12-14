@@ -18,6 +18,10 @@ function nextVersion(environmentId: EnvironmentId) {
 const summaries = Atom.family((_id: EnvironmentId) =>
   Atom.make<{ version: number; board: CaptainBoard } | null>(null),
 );
+const writeListeners = new Map<EnvironmentId, Set<() => void>>();
+function notifyCommittedWrite(environmentId: EnvironmentId) {
+  for (const listener of writeListeners.get(environmentId) ?? []) listener();
+}
 
 function createDraft(text: string) {
   let id: string | undefined;
@@ -79,15 +83,27 @@ export function useBoard(
     [],
   );
 
-  async function request(input: CaptainRequest) {
+  async function request(input: CaptainRequest, preempt = false) {
     const read = input.action === "list";
-    if (busy.current === "write" || (busy.current && read)) return false;
+    if (busy.current === "write" || (busy.current && read && !preempt)) return false;
     const version = nextVersion(environmentId);
     sequence.current = version;
     busy.current = read ? "read" : "write";
     if (!read) setWriting(true);
     const next = await requestCaptains(environmentId, input).catch(() => null);
-    if (version !== sequence.current) return !read && !!next;
+    if (version !== sequence.current) {
+      if (!read && next) {
+        const shared = summaries(environmentId);
+        if (version >= (appAtomRegistry.get(shared)?.version ?? 0)) {
+          appAtomRegistry.set(shared, {
+            version,
+            board: { ...next, conversation: null, detail: null },
+          });
+        }
+        notifyCommittedWrite(environmentId);
+      }
+      return !read && !!next;
+    }
     busy.current = null;
     setWriting(false);
     setFailed(!next);
@@ -129,12 +145,15 @@ export function useBoard(
     }
     return true;
   }
-  function refresh(cursor?: string) {
-    return request({
-      action: "list",
-      ...(profileId ? { profileId } : {}),
-      ...(cursor ? { before: cursor } : {}),
-    });
+  function refresh(cursor?: string, preempt = false) {
+    return request(
+      {
+        action: "list",
+        ...(profileId ? { profileId } : {}),
+        ...(cursor ? { before: cursor } : {}),
+      },
+      preempt,
+    );
   }
   const active =
     !!board?.online &&
@@ -174,6 +193,21 @@ export function useBoard(
       document.removeEventListener("visibilitychange", sync);
     };
   }, [visible, shouldPoll]);
+  const onCommittedWrite = useEffectEvent(() => {
+    checked.current = 0;
+    if (visible && !document.hidden && busy.current !== "write") void refresh(before, true);
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribe to committed cross-mount writes so visible views refresh immediately and hidden views refresh on reveal.
+  useEffect(() => {
+    const listeners = writeListeners.get(environmentId) ?? new Set<() => void>();
+    writeListeners.set(environmentId, listeners);
+    const listener = () => onCommittedWrite();
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+      if (listeners.size === 0) writeListeners.delete(environmentId);
+    };
+  }, [environmentId]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opening the surface is distinct from an active job starting or finishing.
   useEffect(() => {
     if (visible) reload(false);

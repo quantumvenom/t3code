@@ -76,7 +76,7 @@ export function Automations({
     });
   }
   async function run(item: CaptainAutomation) {
-    const key = JSON.stringify([environmentId, profileId, item.id]);
+    const key = JSON.stringify([environmentId, profileId, item.id, item.revision]);
     const id = runRequestIds.get(key) ?? randomUUID();
     runRequestIds.set(key, id);
     if (
