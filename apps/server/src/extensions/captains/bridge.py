@@ -233,12 +233,18 @@ def save_profile(data):
         raise ValueError("Invalid profile or conflicting edit")
     avatar = data["avatar"]
     if avatar is not None:
-        prefix = "data:image/jpeg;base64,"
-        if len(avatar) > 12000 or not avatar.startswith(prefix):
+        if len(avatar) > 20000:
             raise ValueError("Invalid picture")
-        image = base64.b64decode(avatar[len(prefix):], validate=True)
-        if not image.startswith(b"\xff\xd8\xff") or not image.endswith(b"\xff\xd9"):
-            raise ValueError("Invalid JPEG")
+        if avatar.startswith("data:image/jpeg;base64,"):
+            image = base64.b64decode(avatar[23:], validate=True)
+            if not image.startswith(b"\xff\xd8\xff") or not image.endswith(b"\xff\xd9"):
+                raise ValueError("Invalid JPEG")
+        elif avatar.startswith("data:image/webp;base64,"):
+            image = base64.b64decode(avatar[23:], validate=True)
+            if len(image) < 12 or image[:4] != b"RIFF" or image[8:12] != b"WEBP":
+                raise ValueError("Invalid WebP")
+        else:
+            raise ValueError("Invalid picture")
     selected, allowed = data["skills"], sources(role)
     if len(selected) > 6 or len(set(selected)) != len(selected) or set(selected) - allowed.keys():
         raise ValueError("Invalid skill selection")

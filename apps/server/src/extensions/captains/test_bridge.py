@@ -1,6 +1,7 @@
 """Hermes integration checks against a disposable SQLite board, without any workers."""
 from pathlib import Path
 from datetime import datetime, timedelta
+import base64
 import io
 import json
 import sys
@@ -80,11 +81,15 @@ class BridgeTest(unittest.TestCase):
 
     def test_invalid_profile_cannot_touch_another_worker(self):
         profile = bridge.profiles()["agk-controller"]
+        bad_webp = "data:image/webp;base64," + base64.b64encode(b"NOT_A_WEBP_IMAGE").decode("ascii")
         for change in [dict(id="../controller", revision=-1), dict(role="operations"), dict(alias="../../owner"),
-                       dict(skills=["../agk-controller"]), dict(avatar="https://example.com")]:
+                       dict(skills=["../agk-controller"]), dict(avatar="https://example.com"), dict(avatar=bad_webp)]:
             with self.assertRaises(ValueError):
                 bridge.save_profile(dict(profile, **change))
         self.assertFalse((bridge.DIRECTORY / "profiles.json").exists())
+        good_webp = "data:image/webp;base64," + base64.b64encode(b"RIFF\x10\x00\x00\x00WEBPVP8 ").decode("ascii")
+        bridge.save_profile(dict(profile, avatar=good_webp))
+        self.assertEqual(bridge.profiles()["agk-controller"]["avatar"], good_webp)
 
     def test_reply_and_cancel(self):
         bridge.handle(self.start)

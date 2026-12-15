@@ -27,8 +27,8 @@ const profile = Schema.Struct({
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(-1)),
   avatar: Schema.NullOr(
     Schema.String.check(
-      Schema.isMaxLength(12000),
-      Schema.isPattern(/^data:image\/jpeg;base64,[a-zA-Z0-9+/]+=*$/),
+      Schema.isMaxLength(20000),
+      Schema.isPattern(/^data:image\/(?:jpeg|webp);base64,[a-zA-Z0-9+/]+=*$/),
     ),
   ),
   skills: Schema.Array(skill).check(Schema.isMaxLength(6)),

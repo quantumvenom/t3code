@@ -556,6 +556,20 @@ it("revalidates a remounted Captain chat and sidebar when a write commits after 
   let committed: CaptainBoard | null = null;
   const emptyBoard = (profileId: string): CaptainBoard => ({
     ...exampleBoard,
+    profiles: [
+      ...exampleBoard.profiles,
+      {
+        id: "procurement",
+        name: "Procurement",
+        role: "procurement",
+        description: "",
+        alias: "",
+        notifications: true,
+        avatar: null,
+        skills: [],
+        revision: 0,
+      },
+    ],
     jobs: [],
     conversation: {
       profileId,
@@ -965,8 +979,12 @@ it("opens persistent Captain chat in the main pane and stops polling on the retu
   await dialog.getByText("agk-qbo-controller").click();
   await dialog.getByRole("button", { name: "Save profile" }).click();
   await expect.element(dialog).not.toBeInTheDocument();
-  expect(board.profiles[0]?.avatar).toMatch(/^data:image\/jpeg;base64,/);
+  expect(board.profiles[0]?.avatar).toMatch(/^data:image\/(?:webp|jpeg);base64,/);
   expect(board.profiles[0]?.skills).toEqual(["agk-qbo-controller"]);
+  // Verify the uploaded avatar is cached and renders immediately without flashing initials while loading.
+  const cachedRaw = localStorage.getItem("t3-captains-profiles:" + ENVIRONMENT_ID);
+  expect(cachedRaw).toContain("data:image/");
+  expect(chat.element().querySelector('img[src^="data:image/"]')).not.toBeNull();
   await settings.click();
   await dialog.getByRole("button", { name: "Instructions" }).click();
   await expect.element(dialog.getByText(/Type \/agents or \/crew/)).toBeVisible();

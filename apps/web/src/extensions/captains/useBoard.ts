@@ -1,5 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { CaptainBoard, CaptainRequest, EnvironmentId } from "@t3tools/contracts";
+import type {
+  CaptainBoard,
+  CaptainProfile,
+  CaptainRequest,
+  EnvironmentId,
+} from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { useGT } from "gt-react";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
@@ -18,6 +23,43 @@ function nextVersion(environmentId: EnvironmentId) {
 const summaries = Atom.family((_id: EnvironmentId) =>
   Atom.make<{ version: number; board: CaptainBoard } | null>(null),
 );
+const profileCachePrefix = "t3-captains-profiles:";
+function isCachedProfile(value: unknown): value is CaptainProfile {
+  if (!value || typeof value !== "object") return false;
+  const row = value as Record<string, unknown>;
+  return (
+    typeof row.id === "string" &&
+    typeof row.name === "string" &&
+    (row.role === "accounting" || row.role === "procurement" || row.role === "maintenance") &&
+    typeof row.revision === "number" &&
+    (row.avatar === null ||
+      (typeof row.avatar === "string" &&
+        /^data:image\/(?:jpeg|webp);base64,[a-zA-Z0-9+/]+=*$/.test(row.avatar))) &&
+    Array.isArray(row.skills)
+  );
+}
+export function readCachedProfiles(
+  environmentId?: EnvironmentId,
+): readonly CaptainProfile[] | null {
+  if (!environmentId || typeof localStorage === "undefined") return null;
+  try {
+    const raw = localStorage.getItem(profileCachePrefix + environmentId);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed) || !parsed.length || !parsed.every(isCachedProfile)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+function writeCachedProfiles(environmentId: EnvironmentId, profiles: readonly CaptainProfile[]) {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(profileCachePrefix + environmentId, JSON.stringify(profiles));
+  } catch {
+    // Ignore storage quota or privacy-mode failures.
+  }
+}
 const writeListeners = new Map<EnvironmentId, Set<() => void>>();
 function notifyCommittedWrite(environmentId: EnvironmentId) {
   for (const listener of writeListeners.get(environmentId) ?? []) listener();
@@ -57,7 +99,7 @@ export function useBoard(
   const gt = useGT();
   const summary = useAtomValue(summaries(environmentId));
   const [snapshot, setSnapshot] = useState<CaptainBoard | null>(null);
-  const board = profileId ? snapshot : (summary?.board ?? null);
+  const board = profileId ? (snapshot ?? summary?.board ?? null) : (summary?.board ?? null);
   const editing = useAtomValue(
     drafts(environmentId),
     (values) =>
@@ -99,6 +141,7 @@ export function useBoard(
             version,
             board: { ...next, conversation: null, detail: null },
           });
+          writeCachedProfiles(environmentId, next.profiles);
         }
         notifyCommittedWrite(environmentId);
       }
@@ -127,6 +170,7 @@ export function useBoard(
         version,
         board: { ...next, conversation: null, detail: null },
       });
+      writeCachedProfiles(environmentId, next.profiles);
     }
     if (read && board && !document.hidden) {
       const changed = next.jobs.find(

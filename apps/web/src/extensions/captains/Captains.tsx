@@ -327,7 +327,7 @@ export default function Captains({
     !settings && !creating,
     profileId,
   );
-  const profiles = useProfiles(board);
+  const profiles = useProfiles(board, environmentId);
   const profile = profiles.find((p) => p.id === profileId);
   const chat = board?.conversation ?? null;
   const entries = chat?.entries ?? [];

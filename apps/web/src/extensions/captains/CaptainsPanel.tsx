@@ -35,7 +35,7 @@ export default function CaptainsPanel({
     open && sidebarVisible,
     landing && !selected && !creating,
   );
-  const profiles = useProfiles(board);
+  const profiles = useProfiles(board, environmentId);
   const labels = useLabels();
   function visit(id: string) {
     onClose();
