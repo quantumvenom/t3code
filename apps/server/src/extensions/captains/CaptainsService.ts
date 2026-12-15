@@ -44,7 +44,7 @@ export const layer = Layer.succeed(CaptainsService, {
               windowsHide: true,
               encoding: "utf8",
               signal,
-              timeout: request.action === "list" ? 8000 : 30000,
+              timeout: request.action === "list" ? 20_000 : 35_000,
               maxBuffer: 4 * 1024 * 1024,
             },
             (error, stdout) => (error ? reject(error) : resolve(stdout)),

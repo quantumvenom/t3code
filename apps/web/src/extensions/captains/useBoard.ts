@@ -212,7 +212,7 @@ export function useBoard(
       !document.hidden &&
       visible &&
       (!force || shouldPoll) &&
-      (force || !checked.current || Date.now() - checked.current >= 15000)
+      (force || failed || !checked.current || Date.now() - checked.current >= 15000)
     )
       void refresh(before);
   });
@@ -252,6 +252,38 @@ export function useBoard(
       if (listeners.size === 0) writeListeners.delete(environmentId);
     };
   }, [environmentId]);
+  const retryUnavailable = useEffectEvent(() => {
+    if (!document.hidden && visible && failed && !writing) void refresh(before);
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- briefly auto-recover from cold WSL startup failures while visible.
+  useEffect(() => {
+    if (!failed || !visible || writing) return;
+    const delays = [2500, 5000, 10000];
+    let attempt = 0;
+    let timer: number | undefined;
+    function schedule() {
+      if (document.hidden || attempt >= delays.length) return;
+      timer = window.setTimeout(() => {
+        attempt += 1;
+        retryUnavailable();
+        schedule();
+      }, delays[attempt]);
+    }
+    function onVisibility() {
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = undefined;
+      if (!document.hidden) {
+        retryUnavailable();
+        schedule();
+      }
+    }
+    schedule();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [failed, visible, writing]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opening the surface is distinct from an active job starting or finishing.
   useEffect(() => {
     if (visible) reload(false);

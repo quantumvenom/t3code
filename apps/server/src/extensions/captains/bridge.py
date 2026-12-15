@@ -127,7 +127,7 @@ def captain_file(key, name):
     if key not in DEFAULTS and not re.fullmatch(r"p-[0-9a-f]{12}", key):
         raise ValueError("Invalid Captain")
     path = ROOT / "captains" / key / name
-    if (name not in (*FILES, "automations.json") or path.resolve() != path
+    if (name not in (*FILES, "automations.json", "deck.json") or path.resolve() != path
             or (path.exists() and not path.is_file())):
         raise ValueError("Invalid Captain file")
     return path
@@ -155,6 +155,193 @@ def save_instruction(key, req):
     if instruction(key, name)["version"] != req["version"]:
         raise ValueError("Instructions changed")
     atomic_write(captain_file(key, name), check_text(req["text"], 8000))
+
+
+DECK_TONES = ("neutral", "info", "success", "warning", "danger")
+DECK_ATTENTIONS = ("collapsed", "standard", "extended")
+DECK_ID = re.compile(r"^[a-zA-Z0-9_-]{1,48}$")
+DECK_LINK = re.compile(r'^https://[^\s<>"]+$')
+DECK_FENCE = re.compile(r"```deck\s*\r?\n(.*?)\r?\n```", re.DOTALL)
+EMPTY_DECK_VERSION = hashlib.sha256(b"").hexdigest()
+
+
+def _deck_str(value, limit, *, nonempty=False, pattern=None):
+    check_text(value, limit)
+    if (nonempty and not value.strip()) or not value.isprintable():
+        raise ValueError("Invalid deck text")
+    if pattern and not pattern.fullmatch(value):
+        raise ValueError("Invalid deck field")
+    return value
+
+
+def _deck_opt(raw, key, limit, *, values=None, pattern=None):
+    if key not in raw or raw[key] is None:
+        return None
+    val = _deck_str(raw[key], limit, pattern=pattern)
+    if values and val not in values:
+        raise ValueError("Invalid deck option")
+    return val
+
+
+def _deck_table(widget):
+    if set(widget) != {"id", "kind", "title", "columns", "rows"}:
+        raise ValueError("Invalid table widget")
+    cols = widget["columns"]
+    rows = widget["rows"]
+    if not isinstance(cols, list) or not 1 <= len(cols) <= 8 or not isinstance(rows, list) or len(rows) > 40:
+        raise ValueError("Invalid table bounds")
+    clean_cols = [_deck_str(c, 40, nonempty=True) for c in cols]
+    clean_rows, seen = [], set()
+    for row in rows:
+        if not isinstance(row, dict) or not set(row) <= {"id", "cells", "badge", "tone", "href", "linkLabel"}:
+            raise ValueError("Invalid table row")
+        rid = _deck_str(row.get("id", ""), 48, pattern=DECK_ID)
+        if rid in seen or not isinstance(row.get("cells"), list) or len(row["cells"]) > 8:
+            raise ValueError("Invalid table row")
+        seen.add(rid)
+        entry = dict(id=rid, cells=[_deck_str(c, 160) for c in row["cells"]])
+        for k, lim, vals, pat in (
+            ("badge", 40, None, None),
+            ("tone", 16, DECK_TONES, None),
+            ("href", 512, None, DECK_LINK),
+            ("linkLabel", 40, None, None),
+        ):
+            opt = _deck_opt(row, k, lim, values=vals, pattern=pat)
+            if opt is not None:
+                entry[k] = opt
+        clean_rows.append(entry)
+    return dict(id=_deck_str(widget["id"], 48, pattern=DECK_ID), kind="table",
+                title=_deck_str(widget["title"], 80, nonempty=True), columns=clean_cols, rows=clean_rows)
+
+
+def _deck_kanban(widget):
+    if set(widget) != {"id", "kind", "title", "columns"}:
+        raise ValueError("Invalid kanban widget")
+    cols = widget["columns"]
+    if not isinstance(cols, list) or not 1 <= len(cols) <= 6:
+        raise ValueError("Invalid kanban bounds")
+    clean_cols, seen_cols = [], set()
+    for col in cols:
+        if not isinstance(col, dict) or not set(col) <= {"id", "title", "tone", "cards"}:
+            raise ValueError("Invalid kanban column")
+        cid = _deck_str(col.get("id", ""), 48, pattern=DECK_ID)
+        cards = col.get("cards")
+        if cid in seen_cols or not isinstance(cards, list) or len(cards) > 25:
+            raise ValueError("Invalid kanban column")
+        seen_cols.add(cid)
+        clean_cards, seen_cards = [], set()
+        for card in cards:
+            if not isinstance(card, dict) or not set(card) <= {"id", "title", "meta", "court", "tone", "href", "linkLabel"}:
+                raise ValueError("Invalid kanban card")
+            card_id = _deck_str(card.get("id", ""), 48, pattern=DECK_ID)
+            if card_id in seen_cards:
+                raise ValueError("Duplicate kanban card")
+            seen_cards.add(card_id)
+            item = dict(id=card_id, title=_deck_str(card.get("title", ""), 120, nonempty=True))
+            for k, lim, vals, pat in (
+                ("meta", 160, None, None),
+                ("court", 40, None, None),
+                ("tone", 16, DECK_TONES, None),
+                ("href", 512, None, DECK_LINK),
+                ("linkLabel", 40, None, None),
+            ):
+                opt = _deck_opt(card, k, lim, values=vals, pattern=pat)
+                if opt is not None:
+                    item[k] = opt
+            clean_cards.append(item)
+        col_entry = dict(id=cid, title=_deck_str(col.get("title", ""), 48, nonempty=True), cards=clean_cards)
+        tone = _deck_opt(col, "tone", 16, values=DECK_TONES)
+        if tone is not None:
+            col_entry["tone"] = tone
+        clean_cols.append(col_entry)
+    return dict(id=_deck_str(widget["id"], 48, pattern=DECK_ID), kind="kanban",
+                title=_deck_str(widget["title"], 80, nonempty=True), columns=clean_cols)
+
+
+def validate_deck(data):
+    if not isinstance(data, dict) or not set(data) <= {"title", "attention", "updatedAt", "sourceJobId", "widgets"}:
+        raise ValueError("Invalid deck")
+    attention = _deck_str(data.get("attention", ""), 16)
+    if attention not in DECK_ATTENTIONS:
+        raise ValueError("Invalid deck attention")
+    widgets = data.get("widgets")
+    if not isinstance(widgets, list) or len(widgets) > 4:
+        raise ValueError("Invalid deck widgets")
+    clean_widgets, seen = [], set()
+    for w in widgets:
+        if not isinstance(w, dict):
+            raise ValueError("Invalid deck widget")
+        kind = w.get("kind")
+        parsed = _deck_table(w) if kind == "table" else _deck_kanban(w) if kind == "kanban" else None
+        if parsed is None or parsed["id"] in seen:
+            raise ValueError("Unsupported or duplicate deck widget")
+        seen.add(parsed["id"])
+        clean_widgets.append(parsed)
+    out = dict(title=_deck_str(data.get("title", ""), 80, nonempty=True), attention=attention, widgets=clean_widgets)
+    for k, lim, pat in (("updatedAt", 40, None), ("sourceJobId", 36, IDS)):
+        opt = _deck_opt(data, k, lim, pattern=pat)
+        if opt is not None:
+            out[k] = opt
+    return out
+
+
+def deck_version(payload):
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
+def read_deck(key):
+    path = captain_file(key, "deck.json")
+    if not path.exists():
+        return None
+    if path.stat().st_size > 65536:
+        raise ValueError("Oversize deck file")
+    payload = validate_deck(json.loads(path.read_text(encoding="utf-8")))
+    return dict(payload, version=deck_version(payload))
+
+
+def extract_handoff_deck(entries):
+    for entry in reversed(entries):
+        if entry["status"] != "done":
+            continue
+        for step in reversed(entry["steps"]):
+            msg = step.get("message") or ""
+            matches = DECK_FENCE.findall(msg)
+            for raw in reversed(matches):
+                if len(raw) > 32768:
+                    continue
+                try:
+                    parsed = validate_deck(json.loads(raw))
+                except (ValueError, TypeError):
+                    continue
+                parsed["sourceJobId"] = entry["id"]
+                return dict(parsed, version=deck_version(parsed))
+    return None
+
+
+def resolve_deck(key, entries):
+    try:
+        saved = read_deck(key)
+    except (ValueError, TypeError, OSError):
+        saved = None
+    from_chat = extract_handoff_deck(entries)
+    if from_chat is None:
+        return saved
+    if saved is None or saved.get("sourceJobId") != from_chat["sourceJobId"]:
+        return from_chat
+    return saved
+
+
+def save_deck(conn, key, req):
+    saved = read_deck(key)
+    allowed_versions = {saved["version"] if saved else EMPTY_DECK_VERSION}
+    if conn is not None:
+        latest = conversation(conn, profiles(), key, None)
+        if latest and latest.get("deck"):
+            allowed_versions.add(latest["deck"]["version"])
+    if req["version"] not in allowed_versions:
+        raise ValueError("Deck changed")
+    payload = validate_deck(req["deck"])
+    atomic_write(captain_file(key, "deck.json"), json.dumps(payload, ensure_ascii=False))
 
 
 def profile_records():
@@ -478,19 +665,44 @@ def conversation(conn, workers, key, before):
         AND (? IS NULL OR rowid < (SELECT rowid FROM tasks WHERE idempotency_key=?||':0'))
         ORDER BY rowid DESC LIMIT 9""", (SOURCE, "captain-" + key, "captain-" + key + "-as-*",
                                          before, before)).fetchall()
+    selected_rows = list(reversed(rows[:8]))
+    job_ids = [item["job"] for item in selected_rows]
+    stage_map = {jid: [] for jid in job_ids}
+    reply_map = {}
+    if job_ids:
+        keys = [f"{jid}:{i}" for jid in job_ids for i in range(3)]
+        ph = ",".join("?" * len(keys))
+        all_stages = conn.execute(f"""
+            SELECT id, status, assignee, created_at, substr(idempotency_key,1,36) AS job,
+              substr(body,1,6000) AS brief,
+              substr(coalesce(nullif(result,''), (SELECT summary FROM task_runs
+                  WHERE task_id=tasks.id AND summary IS NOT NULL ORDER BY id DESC LIMIT 1)),1,6000) AS summary,
+              block_kind
+            FROM tasks WHERE created_by=? AND idempotency_key IN ({ph}) ORDER BY idempotency_key
+            """, (SOURCE, *keys)).fetchall()
+        task_to_job = {}
+        for s in all_stages:
+            stage_map[s["job"]].append(s)
+            task_to_job[s["id"]] = s["job"]
+        if task_to_job:
+            tids = list(task_to_job)
+            tph = ",".join("?" * len(tids))
+            for r in conn.execute(
+                f"SELECT id, task_id, substr(body,1,6000) AS body FROM task_comments "
+                f"WHERE task_id IN ({tph}) AND author='owner' ORDER BY id ASC",
+                tids,
+            ).fetchall():
+                reply_map.setdefault(task_to_job[r["task_id"]], []).append(dict(id=r["id"], body=r["body"]))
     entries = []
-    for item in reversed(rows[:8]):
-        group = stages(conn, item["job"])
-        replies = conn.execute("""
-            SELECT id, substr(body,1,6000) AS body FROM task_comments
-            WHERE task_id IN (?,?,?) AND author='owner' ORDER BY id DESC LIMIT 6""",
-            tuple(r["id"] for r in group)).fetchall()
+    for item in selected_rows:
+        group = stage_map[item["job"]]
         entries.append(dict(id=item["job"], brief=group[0]["brief"], created=item["created_at"],
-                            thread=item["thread"] or "chat", replies=[dict(r) for r in reversed(replies)],
+                            thread=item["thread"] or "chat", replies=reply_map.get(item["job"], [])[-6:],
                             status=job_status([r["status"] for r in group]),
                             steps=[stage_view(row, workers) for row in group]))
     return dict(profileId=key, workspace=str(DIRECTORY / "workspaces"),
                 instructions={name: instruction(key, name) for name in FILES},
+                deck=resolve_deck(key, entries if before is None else []),
                 automations=automations(key), entries=entries, older=len(rows) > 8)
 
 
@@ -556,6 +768,8 @@ def handle(req, *, clock=None):
             remove_profile(conn, profile_id, req["revision"])
         elif action == "saveInstruction":
             save_instruction(profile_id, req)
+        elif action == "saveDeck":
+            save_deck(conn, profile_id, req)
         elif action in ("saveAutomation", "deleteAutomation"):
             edit_rule(profile_id, req)
         elif action == "runAutomation" and online:

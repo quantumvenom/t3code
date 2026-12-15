@@ -305,6 +305,104 @@ class BridgeTest(unittest.TestCase):
         self.assertNotIn("private diagnostic", str(board))
         self.assertEqual(board["jobs"][0]["status"], "blocked")
 
+    def test_deck_sandbox_extraction_and_versioned_persistence(self):
+        owner = "procurement"
+        deck_payload = {
+            "title": "Procurement Deck",
+            "attention": "extended",
+            "updatedAt": "2026-12-14T20:00:00-05:00",
+            "widgets": [
+                {
+                    "id": "delivery-board",
+                    "kind": "table",
+                    "title": "Delivery Board",
+                    "columns": ["Item", "Status"],
+                    "rows": [
+                        {
+                            "id": "po-101",
+                            "cells": ["Backlit Mirrors", "In Transit"],
+                            "badge": "UPS",
+                            "tone": "info",
+                            "href": "https://www.ups.com/track?tracknum=1Z999",
+                            "linkLabel": "Track",
+                        }
+                    ],
+                },
+                {
+                    "id": "konover-wo",
+                    "kind": "kanban",
+                    "title": "Konover Work Orders",
+                    "columns": [
+                        {
+                            "id": "sub",
+                            "title": "In Sub's Court",
+                            "tone": "warning",
+                            "cards": [
+                                {
+                                    "id": "kon-1",
+                                    "title": "Unit 204 vanity repair",
+                                    "meta": "588 Alfred St · Due Dec 18",
+                                    "court": "Hardpine",
+                                    "tone": "warning",
+                                    "href": "https://maps.google.com/?q=588+Alfred+St+Biddeford+ME",
+                                    "linkLabel": "Map",
+                                }
+                            ],
+                        },
+                        {"id": "done", "title": "Verified Complete", "tone": "success", "cards": []},
+                    ],
+                },
+            ],
+        }
+        # Strict sandbox rejects unsafe URLs, unsupported widgets, HTML/JS fields, or extra keys.
+        for bad in (
+            {**deck_payload, "attention": "fullscreen"},
+            {**deck_payload, "extra": "nope"},
+            {**deck_payload, "widgets": [{"id": "x", "kind": "html", "title": "Bad", "html": "<script>"}]},
+            {
+                **deck_payload,
+                "widgets": [{
+                    "id": "bad-link",
+                    "kind": "table",
+                    "title": "Bad Link",
+                    "columns": ["Item"],
+                    "rows": [{"id": "r1", "cells": ["x"], "href": "javascript:alert(1)"}],
+                }],
+            },
+        ):
+            with self.assertRaises(ValueError):
+                bridge.validate_deck(bad)
+
+        # Handoff fenced ```deck``` block is extracted safely; invalid blocks are ignored.
+        bridge.handle(dict(self.start, role=owner, profileId=owner))
+        rows = bridge.stages(self.conn, self.key)
+        for row in rows:
+            kb.recompute_ready(self.conn)
+            summary = (
+                "Updated board.\n\n```deck\n" + json.dumps(deck_payload) + "\n```"
+                if row["assignee"] == "captain-operations"
+                else "Checked.\n```deck\n{\"kind\":\"script\"}\n```"
+            )
+            kb.complete_task(self.conn, row["id"], summary=summary)
+        conv = bridge.handle(dict(action="list", profileId=owner))["conversation"]
+        self.assertIsNotNone(conv["deck"])
+        self.assertEqual(conv["deck"]["attention"], "extended")
+        self.assertEqual(conv["deck"]["sourceJobId"], self.key)
+        self.assertEqual(len(conv["deck"]["widgets"]), 2)
+
+        # Saving user edit (moving card to Verified Complete) persists and enforces optimistic version.
+        moved = json.loads(json.dumps(deck_payload))
+        moved["sourceJobId"] = self.key
+        moved["attention"] = "standard"
+        card = moved["widgets"][1]["columns"][0]["cards"].pop(0)
+        moved["widgets"][1]["columns"][1]["cards"].append(card)
+        saved = bridge.handle(dict(action="saveDeck", profileId=owner, version=conv["deck"]["version"], deck=moved))
+        self.assertEqual(saved["conversation"]["deck"]["attention"], "standard")
+        self.assertEqual(len(saved["conversation"]["deck"]["widgets"][1]["columns"][1]["cards"]), 1)
+        # Stale version rejected.
+        with self.assertRaises(ValueError):
+            bridge.handle(dict(action="saveDeck", profileId=owner, version=conv["deck"]["version"], deck=moved))
+
 
 if __name__ == "__main__":
     unittest.main()

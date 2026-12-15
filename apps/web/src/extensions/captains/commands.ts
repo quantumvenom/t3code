@@ -11,7 +11,7 @@ const command = createEnvironmentCommand(connectionAtomRuntime, {
     executeConnectedEnvironmentHttpRequest({
       group: "forkTraces",
       method: "POST",
-      timeoutMs: input.action === "list" ? 10_000 : 35_000,
+      timeoutMs: input.action === "list" ? 25_000 : 40_000,
       url: (urls) => urls.captains(),
       request: ({ client, headers }) => client.captains({ headers, payload: input }),
     }),

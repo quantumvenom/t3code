@@ -12,6 +12,7 @@ import {
   EnvironmentId,
   ThreadId,
   type CaptainBoard,
+  type CaptainDeck,
   type CaptainRequest,
 } from "@t3tools/contracts";
 import { PROCUREMENT_ORCHESTRATOR } from "@t3tools/shared/extensions/prompt-modifiers/presetSchema";
@@ -1125,6 +1126,180 @@ it("stops Captains polling when the application sidebar or document is hidden", 
     if (hiddenDescriptor) Object.defineProperty(document, "hidden", hiddenDescriptor);
     else Reflect.deleteProperty(document, "hidden");
   }
+});
+
+it("renders Captain Deck in extended mode, toggles with Alt+D, and moves Kanban courts", async () => {
+  if (!captainsEnabled) return;
+
+  using _environment = installFakeEnvironment([]);
+  const deckVersion = "a".repeat(64);
+  const nextVersion = "b".repeat(64);
+  const baseDeck = {
+    version: deckVersion,
+    title: "Procurement Deck",
+    attention: "extended" as const,
+    updatedAt: "2026-12-14T20:00:00-05:00",
+    widgets: [
+      {
+        id: "delivery-board",
+        kind: "table" as const,
+        title: "Delivery Board",
+        columns: ["Item", "Status"],
+        rows: [
+          {
+            id: "po-101",
+            cells: ["Backlit Mirrors", "In Transit"],
+            badge: "UPS",
+            tone: "info" as const,
+            href: "https://www.ups.com/track?tracknum=1Z999",
+            linkLabel: "Track",
+          },
+        ],
+      },
+      {
+        id: "konover-wo",
+        kind: "kanban" as const,
+        title: "Konover Work Orders",
+        columns: [
+          {
+            id: "sub",
+            title: "In Sub's Court",
+            tone: "warning" as const,
+            cards: [
+              {
+                id: "kon-1",
+                title: "Unit 204 vanity repair",
+                meta: "588 Alfred St",
+                court: "Hardpine",
+                tone: "warning" as const,
+              },
+            ],
+          },
+          {
+            id: "done",
+            title: "Verified Complete",
+            tone: "success" as const,
+            cards: [],
+          },
+        ],
+      },
+    ],
+  };
+  let currentDeck: CaptainDeck = baseDeck;
+  const makeBoard = (): CaptainBoard => ({
+    online: true,
+    profiles: [
+      {
+        id: "procurement",
+        name: "Procurement",
+        role: "procurement",
+        description: "",
+        alias: "",
+        notifications: true,
+        revision: 0,
+        avatar: null,
+        skills: [],
+      },
+    ],
+    availableSkills: { accounting: [], procurement: [], maintenance: [] },
+    jobs: [],
+    detail: null,
+    conversation: {
+      profileId: "procurement",
+      workspace: "/home/jay/.hermes/kanban/boards/t3-captains/workspaces",
+      instructions: {
+        "AGENTS.md": { version: "0".repeat(64), text: "" },
+        "CREW.md": { version: "0".repeat(64), text: "" },
+      },
+      deck: currentDeck,
+      automations: [],
+      entries: [
+        {
+          id: "11111111-2222-3333-4444-555555555555",
+          brief: "Update delivery board and Konover work orders",
+          created: 1797118758,
+          status: "done",
+          thread: "chat",
+          replies: [],
+          steps: [
+            { role: "procurement", status: "done", message: "Reviewed." },
+            { role: "review", status: "done", message: "Approved." },
+            {
+              role: "operations",
+              status: "done",
+              message: 'Board refreshed.\n```deck\n{"title":"Procurement Deck"}\n```',
+            },
+          ],
+        },
+      ],
+      older: false,
+    },
+  });
+
+  using transport = boardTransport(async (input) => {
+    if (input.action === "saveDeck") {
+      currentDeck = { ...input.deck, version: nextVersion };
+    }
+    return makeBoard();
+  });
+
+  await using screen = await renderConnected(
+    <SidebarProvider>
+      <Captains environmentId={ENVIRONMENT_ID} profileId="procurement" />
+    </SidebarProvider>,
+  );
+
+  const deckAside = screen.getByRole("complementary", { name: "Deck" });
+  await expect.element(deckAside).toBeVisible();
+  expect(deckAside.element().className).toContain("md:w-[26rem]");
+  await expect.element(screen.getByText("Backlit Mirrors")).toBeVisible();
+  await expect.element(screen.getByText("Board refreshed.")).toBeVisible();
+  await expect.element(screen.getByText("Open Deck: Procurement Deck")).toBeVisible();
+
+  // Switch to Konover Work Orders kanban tab and move card to Verified Complete.
+  await screen.getByRole("tab", { name: /Konover Work Orders/ }).click();
+  await expect.element(screen.getByText("Unit 204 vanity repair")).toBeVisible();
+  const moveSelect = screen
+    .getByLabelText("Move Unit 204 vanity repair")
+    .element() as HTMLSelectElement;
+  await userEvent.selectOptions(moveSelect, "done");
+  await vi.waitFor(() =>
+    expect(transport.calls.some((call) => call.action === "saveDeck")).toBe(true),
+  );
+
+  // Alt+D toggles the Deck sidebar closed and open.
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "d", altKey: true, bubbles: true }));
+  await expect.element(deckAside).not.toBeInTheDocument();
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "d", altKey: true, bubbles: true }));
+  await expect.element(screen.getByRole("complementary", { name: "Deck" })).toBeVisible();
+});
+
+it("auto-recovers from a transient Captains bridge failure while visible", async () => {
+  if (!captainsEnabled) return;
+  using _environment = installFakeEnvironment([]);
+  let attempts = 0;
+  using transport = boardTransport(async () => {
+    attempts += 1;
+    if (attempts === 1) throw new Error("Cold WSL startup timeout");
+    return exampleBoard;
+  });
+  using _timers = fakeTimers({ shouldAdvanceTime: true });
+  await using screen = await renderConnected(
+    <SidebarProvider>
+      <div className="flex h-150 w-72 flex-col bg-sidebar">
+        <SidebarContent>
+          <span>Thread</span>
+        </SidebarContent>
+      </div>
+    </SidebarProvider>,
+  );
+  await screen.getByRole("button", { name: "Captains" }).click();
+  await expect.element(screen.getByRole("alert")).toBeVisible();
+  expect(transport.calls).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(2600);
+  await expect.element(screen.getByText("Hermes online")).toBeVisible();
+  await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+  expect(transport.calls).toHaveLength(2);
 });
 
 it("omits disabled Traces and its shortcut from displayed Settings rows and picker", () => {

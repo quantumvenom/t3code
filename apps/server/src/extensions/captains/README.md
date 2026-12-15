@@ -2,7 +2,7 @@
 
 Expand **Captains** above **Threads** in the T3 sidebar. The headings collapse independently. Choose a Captain to open its conversation on the local T3 host, even when the last thread was remote. Choose any normal thread to return. **+** creates a Captain.
 
-Send a message to start a three-stage assignment. Each specialist passes its work to an independent reviewer. The Operations Captain receives both handoffs and reports back. Expand a stage to read it, answer a question on the blocked card, or cancel an assignment. Cancellation archives unfinished stages in reverse order. **Crew** lists the handoffs on the current page without covering the composer. **Older messages** pages through the existing board eight assignments at a time. **Latest messages** returns to the most recent page.
+Send a message to start a three-stage assignment. Each specialist passes its work to an independent reviewer. The Operations Captain receives both handoffs and reports back. Expand a stage to read it, answer a question on the blocked card, or cancel an assignment. Cancellation archives unfinished stages in reverse order. **Crew** lists the handoffs on the current page without covering the composer. **Deck** (`Alt+D`) renders a strictly sandboxed right-side sidebar for declarative `table` and `kanban` widgets (with `https://` links only) stored in `~/.hermes/captains/<profileId>/deck.json` or extracted from fenced ` ```deck ``` ` handoff blocks. A Captain can request `collapsed` (inline link + `Alt+D` reminder), `standard` (`320px`), or `extended` (`416px`, +30% wider) width. **Older messages** pages through the existing board eight assignments at a time. **Latest messages** returns to the most recent page.
 
 ## Settings
 

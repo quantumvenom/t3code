@@ -23673,5 +23673,15 @@
   "8a0cf0c0826979f4": "Um apelido curto exibido abaixo do nome do Capitão.",
   "f025ae608b9149cb": "Digite /agents ou /crew seguido das instruções no chat ou escreva as instruções aqui.",
   "56a13e1855cc8370": "Não foi possível confirmar a parada do temporizador do Ubuntu.",
-  "3d3c0d83303356b5": "As alterações foram salvas. Verifique t3-captains.timer no Ubuntu ou tente novamente em Automações."
+  "3d3c0d83303356b5": "As alterações foram salvas. Verifique t3-captains.timer no Ubuntu ou tente novamente em Automações.",
+  "7652a0886bd97848": "Deck (Alt+D)",
+  "a0b287b5792a05e3": "Deck",
+  "7b0aa21dde485b57": "Open",
+  "c779455a0ad26e52": ["Open Deck: ", ["title"]],
+  "1d63c10144abc3c4": "Open Deck",
+  "d7d0d02118ce1088": "No items tracked yet.",
+  "d24f955bbb82b518": "Standard Deck width",
+  "db0953b80b543732": "Extended Deck width",
+  "be4d8802fe6fbf8c": "No Deck views yet. Ask this Captain to build a delivery board or work-order kanban.",
+  "6fee698f1725a4fa": ["Move ", ["title"]]
 }

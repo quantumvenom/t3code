@@ -50,6 +50,70 @@ const instruction = Schema.Struct({
   version: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
   text: Schema.String.check(Schema.isMaxLength(8000)),
 });
+const deckTone = Schema.Literals(["neutral", "info", "success", "warning", "danger"]);
+export type CaptainDeckTone = typeof deckTone.Type;
+const deckAttention = Schema.Literals(["collapsed", "standard", "extended"]);
+export type CaptainDeckAttention = typeof deckAttention.Type;
+const deckId = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_-]{1,48}$/));
+const deckLink = Schema.String.check(
+  Schema.isMaxLength(512),
+  Schema.isPattern(/^https:\/\/[^\s<>"]+$/),
+);
+const deckTitle = Schema.String.check(Schema.isMaxLength(80), Schema.isPattern(/\S/));
+const deckTableRow = Schema.Struct({
+  id: deckId,
+  cells: Schema.Array(Schema.String.check(Schema.isMaxLength(160))).check(Schema.isMaxLength(8)),
+  badge: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(40))),
+  tone: Schema.optionalKey(deckTone),
+  href: Schema.optionalKey(deckLink),
+  linkLabel: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(40))),
+});
+const deckTableWidget = Schema.Struct({
+  id: deckId,
+  kind: Schema.Literal("table"),
+  title: deckTitle,
+  columns: Schema.Array(Schema.String.check(Schema.isMaxLength(40))).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(8),
+  ),
+  rows: Schema.Array(deckTableRow).check(Schema.isMaxLength(40)),
+});
+const deckKanbanCard = Schema.Struct({
+  id: deckId,
+  title: Schema.String.check(Schema.isMaxLength(120), Schema.isPattern(/\S/)),
+  meta: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(160))),
+  court: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(40))),
+  tone: Schema.optionalKey(deckTone),
+  href: Schema.optionalKey(deckLink),
+  linkLabel: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(40))),
+});
+const deckKanbanColumn = Schema.Struct({
+  id: deckId,
+  title: Schema.String.check(Schema.isMaxLength(48), Schema.isPattern(/\S/)),
+  tone: Schema.optionalKey(deckTone),
+  cards: Schema.Array(deckKanbanCard).check(Schema.isMaxLength(25)),
+});
+const deckKanbanWidget = Schema.Struct({
+  id: deckId,
+  kind: Schema.Literal("kanban"),
+  title: deckTitle,
+  columns: Schema.Array(deckKanbanColumn).check(Schema.isMinLength(1), Schema.isMaxLength(6)),
+});
+const deckWidget = Schema.Union([deckTableWidget, deckKanbanWidget]);
+export type CaptainDeckWidget = typeof deckWidget.Type;
+const deckPayload = Schema.Struct({
+  title: deckTitle,
+  attention: deckAttention,
+  updatedAt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(40))),
+  sourceJobId: Schema.optionalKey(jobId),
+  widgets: Schema.Array(deckWidget).check(Schema.isMaxLength(4)),
+});
+export type CaptainDeckPayload = typeof deckPayload.Type;
+const deck = Schema.Struct({
+  ...deckPayload.fields,
+  version: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+});
+export type CaptainDeck = typeof deck.Type;
 const saved = { profileId: workerId, revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) };
 const request = Schema.Union([
   Schema.Struct({
@@ -64,6 +128,12 @@ const request = Schema.Union([
     profileId: workerId,
     file: Schema.Literals(["AGENTS.md", "CREW.md"]),
     ...instruction.fields,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("saveDeck"),
+    profileId: workerId,
+    version: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+    deck: deckPayload,
   }),
   Schema.Struct({ action: Schema.Literal("saveAutomation"), profileId: workerId, automation }),
   Schema.Struct({ action: Schema.Literal("deleteAutomation"), ...saved, automationId: jobId }),
@@ -127,6 +197,7 @@ const conversation = Schema.Struct({
   profileId: workerId,
   workspace: Schema.String.check(Schema.isMaxLength(4096)),
   instructions: Schema.Struct({ "AGENTS.md": instruction, "CREW.md": instruction }),
+  deck: Schema.optionalKey(Schema.NullOr(deck)),
   automations: Schema.Array(automation).check(Schema.isMaxLength(12)),
   entries: Schema.Array(
     Schema.Struct({

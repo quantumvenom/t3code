@@ -12,6 +12,7 @@ import {
   CircleDotIcon,
   FileCheck2Icon,
   FolderIcon,
+  LayoutDashboardIcon,
   ReceiptTextIcon,
   RefreshCwIcon,
   Settings2Icon,
@@ -20,7 +21,7 @@ import {
   WrenchIcon,
   XIcon,
 } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
 import { Button } from "../../components/ui/button";
 import {
@@ -34,6 +35,7 @@ import { requestConfirmDialog } from "../../confirmDialog";
 import { isElectron } from "../../env";
 import { cn } from "../../lib/utils";
 import { CaptainSettings } from "./CaptainSettings";
+import { DeckNotice, DeckPanel, stripDeckBlocks } from "./Deck";
 import { Gateway, Picture, useLabels, useProfiles } from "./Profiles";
 import { creatingCaptainAtom } from "./SidebarContent";
 import { useBoard, useDraft, type BoardRequest } from "./useBoard";
@@ -85,6 +87,28 @@ function Status({ value }: { value: string }) {
   );
 }
 
+function StepBody({
+  message,
+  deckTitle,
+  onOpenDeck,
+}: {
+  message: string;
+  deckTitle?: string | undefined;
+  onOpenDeck: () => void;
+}) {
+  const parsed = stripDeckBlocks(message);
+  return (
+    <>
+      {parsed.text && (
+        <p className="px-4 pt-1 pb-4 text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere">
+          {parsed.text}
+        </p>
+      )}
+      {parsed.hasDeck && <DeckNotice title={deckTitle} onOpen={onOpenDeck} />}
+    </>
+  );
+}
+
 function Exchange({
   environmentId,
   entry,
@@ -93,6 +117,8 @@ function Exchange({
   writing,
   online,
   automation,
+  deckTitle,
+  onOpenDeck,
 }: {
   environmentId: EnvironmentId;
   entry: Entry;
@@ -101,6 +127,8 @@ function Exchange({
   writing: boolean;
   online: boolean;
   automation: string | undefined;
+  deckTitle?: string | undefined;
+  onOpenDeck: () => void;
 }) {
   const gt = useGT();
   const labels = useLabels();
@@ -168,9 +196,11 @@ function Exchange({
                     />
                   </summary>
                   {step.message && (
-                    <p className="px-4 pt-1 pb-4 text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere">
-                      {step.message}
-                    </p>
+                    <StepBody
+                      message={step.message}
+                      deckTitle={deckTitle}
+                      onOpenDeck={onOpenDeck}
+                    />
                   )}
                 </details>
               );
@@ -331,7 +361,46 @@ export default function Captains({
   const profile = profiles.find((p) => p.id === profileId);
   const chat = board?.conversation ?? null;
   const entries = chat?.entries ?? [];
-  const [crew, setCrew] = useState(false);
+  const deck = chat?.deck ?? null;
+  const [railState, setRailState] = useState<{
+    profileId: string;
+    version: string | null;
+    rail: "closed" | "crew" | "deck";
+    extended: boolean;
+  }>({ profileId, version: null, rail: "closed", extended: false });
+  const activeVersion = deck?.version ?? null;
+  const matchesState = railState.profileId === profileId && railState.version === activeVersion;
+  const rail: "closed" | "crew" | "deck" = matchesState
+    ? railState.rail
+    : deck && deck.attention !== "collapsed"
+      ? "deck"
+      : "closed";
+  const deckExtended = matchesState ? railState.extended : deck?.attention === "extended";
+  const crew = rail === "crew";
+  const deckOpen = rail === "deck";
+  function setRail(nextRail: "closed" | "crew" | "deck", nextExtended = deckExtended) {
+    setRailState({ profileId, version: activeVersion, rail: nextRail, extended: nextExtended });
+  }
+  const onDeckShortcut = useEffectEvent((event: KeyboardEvent) => {
+    if (
+      event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === "d"
+    ) {
+      event.preventDefault();
+      setRail(
+        deckOpen ? "closed" : "deck",
+        deckOpen ? deckExtended : deck?.attention === "extended",
+      );
+    }
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- bind the local Alt+D Deck toggle shortcut to window while Captains is mounted.
+  useEffect(() => {
+    window.addEventListener("keydown", onDeckShortcut);
+    return () => window.removeEventListener("keydown", onDeckShortcut);
+  }, []);
   const viewport = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   const previous = useRef<string | undefined>(undefined);
@@ -349,8 +418,23 @@ export default function Captains({
         <Button
           variant={top ? "ghost" : "outline"}
           size="sm"
+          aria-pressed={deckOpen}
+          title={gt`Deck (Alt+D)`}
+          onClick={() =>
+            setRail(
+              deckOpen ? "closed" : "deck",
+              deckOpen ? deckExtended : deck?.attention === "extended",
+            )
+          }
+        >
+          <LayoutDashboardIcon />
+          {gt`Deck`}
+        </Button>
+        <Button
+          variant={top ? "ghost" : "outline"}
+          size="sm"
           aria-pressed={crew}
-          onClick={() => setCrew(!crew)}
+          onClick={() => setRail(crew ? "closed" : "crew")}
         >
           <UsersIcon />
           {gt`Crew`}
@@ -460,6 +544,8 @@ export default function Captains({
                     profile={profile}
                     entry={entry}
                     automation={chat?.automations.find((a) => a.id === entry.thread)?.name}
+                    deckTitle={deck?.title}
+                    onOpenDeck={() => setRail("deck", deck?.attention === "extended")}
                     request={request}
                     writing={writing}
                     online={!!board?.online}
@@ -497,7 +583,7 @@ export default function Captains({
                   size="icon-xs"
                   variant="ghost"
                   aria-label={gt`Close`}
-                  onClick={() => setCrew(false)}
+                  onClick={() => setRail("closed")}
                 >
                   <XIcon />
                 </Button>
@@ -538,6 +624,17 @@ export default function Captains({
                 </button>
               ))}
             </aside>
+          )}
+          {deckOpen && (
+            <DeckPanel
+              profileId={profile.id}
+              deck={deck}
+              extended={deckExtended}
+              writing={writing}
+              request={request}
+              onToggleExtended={() => setRail("deck", !deckExtended)}
+              onClose={() => setRail("closed")}
+            />
           )}
         </div>
       )}

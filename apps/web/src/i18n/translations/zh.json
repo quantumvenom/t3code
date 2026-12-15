@@ -22083,5 +22083,15 @@
   "8a0cf0c0826979f4": "显示在队长名称下方的简短别名。",
   "f025ae608b9149cb": "在聊天中输入 /agents 或 /crew 并在后面加上指令，也可以直接在此编写指令。",
   "56a13e1855cc8370": "无法确认 Ubuntu 计时器是否已停止。",
-  "3d3c0d83303356b5": "更改已保存。请在 Ubuntu 中检查 t3-captains.timer，或在“自动化”中重试。"
+  "3d3c0d83303356b5": "更改已保存。请在 Ubuntu 中检查 t3-captains.timer，或在“自动化”中重试。",
+  "7652a0886bd97848": "Deck (Alt+D)",
+  "a0b287b5792a05e3": "Deck",
+  "7b0aa21dde485b57": "Open",
+  "c779455a0ad26e52": ["Open Deck: ", ["title"]],
+  "1d63c10144abc3c4": "Open Deck",
+  "d7d0d02118ce1088": "No items tracked yet.",
+  "d24f955bbb82b518": "Standard Deck width",
+  "db0953b80b543732": "Extended Deck width",
+  "be4d8802fe6fbf8c": "No Deck views yet. Ask this Captain to build a delivery board or work-order kanban.",
+  "6fee698f1725a4fa": ["Move ", ["title"]]
 }
