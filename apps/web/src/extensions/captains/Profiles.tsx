@@ -98,19 +98,25 @@ interface Framing {
   readonly dy: number;
   readonly dw: number;
   readonly dh: number;
-  readonly hasAlpha: boolean;
+}
+
+function makeCanvas(w: number, h: number, opts?: CanvasRenderingContext2DSettings) {
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d", opts);
+  if (!ctx) throw new Error();
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  return { canvas, ctx };
 }
 
 // Detect transparent cutouts so floating busts get clean breathing room while bottom-anchored portraits stay flush.
 function computeFraming(bitmap: ImageBitmap, target: number): Framing {
-  const probeSize = Math.min(256, Math.max(bitmap.width, bitmap.height));
-  const scale = probeSize / Math.max(bitmap.width, bitmap.height);
+  const maxDim = Math.max(bitmap.width, bitmap.height);
+  const scale = Math.min(256, maxDim) / maxDim;
   const pw = Math.max(1, Math.round(bitmap.width * scale));
   const ph = Math.max(1, Math.round(bitmap.height * scale));
-  const probe = document.createElement("canvas");
-  probe.width = pw;
-  probe.height = ph;
-  const pctx = probe.getContext("2d", { willReadFrequently: true });
   const side = Math.min(bitmap.width, bitmap.height);
   const fallback: Framing = {
     sx: (bitmap.width - side) / 2,
@@ -121,22 +127,24 @@ function computeFraming(bitmap: ImageBitmap, target: number): Framing {
     dy: 0,
     dw: target,
     dh: target,
-    hasAlpha: false,
   };
-  if (!pctx) return fallback;
+  let pctx: CanvasRenderingContext2D;
+  try {
+    pctx = makeCanvas(pw, ph, { willReadFrequently: true }).ctx;
+  } catch {
+    return fallback;
+  }
   pctx.drawImage(bitmap, 0, 0, pw, ph);
-  const data = pctx.getImageData(0, 0, pw, ph).data;
-  let minX = pw;
-  let minY = ph;
-  let maxX = -1;
-  let maxY = -1;
-  let transparentPixels = 0;
+  const { data } = pctx.getImageData(0, 0, pw, ph);
+  let minX = pw,
+    minY = ph,
+    maxX = -1,
+    maxY = -1,
+    hasAlpha = false;
   for (let y = 0; y < ph; y++) {
     for (let x = 0; x < pw; x++) {
-      const alpha = data[(y * pw + x) * 4 + 3]!;
-      if (alpha < 16) {
-        transparentPixels += 1;
-      } else {
+      if (data[(y * pw + x) * 4 + 3]! < 16) hasAlpha = true;
+      else {
         if (x < minX) minX = x;
         if (y < minY) minY = y;
         if (x > maxX) maxX = x;
@@ -144,19 +152,17 @@ function computeFraming(bitmap: ImageBitmap, target: number): Framing {
       }
     }
   }
-  const hasAlpha = transparentPixels > 0;
   if (!hasAlpha || maxX < minX || maxY < minY) return fallback;
   const sx = Math.floor(minX / scale);
   const sy = Math.floor(minY / scale);
   const sw = Math.min(bitmap.width - sx, Math.ceil((maxX - minX + 1) / scale));
   const sh = Math.min(bitmap.height - sy, Math.ceil((maxY - minY + 1) / scale));
   const touchesBottom = maxY >= ph - 2;
-  const topPad = Math.round(target * 0.08);
-  const bottomPad = touchesBottom ? 0 : topPad;
-  const sidePad = Math.round(target * 0.06);
-  const availW = target - sidePad * 2;
-  const availH = target - topPad - bottomPad;
-  const fit = Math.min(availW / sw, availH / sh);
+  const pad = Math.round(target * 0.08);
+  const fit = Math.min(
+    (target - Math.round(target * 0.06) * 2) / sw,
+    (target - pad - (touchesBottom ? 0 : pad)) / sh,
+  );
   const dw = Math.max(1, Math.round(sw * fit));
   const dh = Math.max(1, Math.round(sh * fit));
   return {
@@ -168,45 +174,16 @@ function computeFraming(bitmap: ImageBitmap, target: number): Framing {
     dy: touchesBottom ? target - dh : Math.round((target - dh) / 2),
     dw,
     dh,
-    hasAlpha: true,
   };
 }
 
-function downscaleRegion(
-  bitmap: ImageBitmap,
-  sx: number,
-  sy: number,
-  sw: number,
-  sh: number,
-  dw: number,
-  dh: number,
-): HTMLCanvasElement {
-  let current = document.createElement("canvas");
-  let cw = Math.max(dw, Math.round(sw));
-  let ch = Math.max(dh, Math.round(sh));
-  current.width = cw;
-  current.height = ch;
-  const initialCtx = current.getContext("2d");
-  if (!initialCtx) throw new Error();
-  initialCtx.imageSmoothingEnabled = true;
-  initialCtx.imageSmoothingQuality = "high";
-  initialCtx.drawImage(bitmap, sx, sy, sw, sh, 0, 0, cw, ch);
-  while (cw > dw * 2 && ch > dh * 2) {
-    const nw = Math.max(dw, Math.round(cw / 2));
-    const nh = Math.max(dh, Math.round(ch / 2));
-    const next = document.createElement("canvas");
-    next.width = nw;
-    next.height = nh;
-    const nctx = next.getContext("2d");
-    if (!nctx) throw new Error();
-    nctx.imageSmoothingEnabled = true;
-    nctx.imageSmoothingQuality = "high";
-    nctx.drawImage(current, 0, 0, cw, ch, 0, 0, nw, nh);
-    current = next;
-    cw = nw;
-    ch = nh;
+function encodeWithinLimit(canvas: HTMLCanvasElement, mime: string, qualities: readonly number[]) {
+  const prefix = `data:${mime};base64,`;
+  for (const q of qualities) {
+    const src = canvas.toDataURL(mime, q);
+    if (src.startsWith(prefix) && src.length <= 20000) return src;
   }
-  return current;
+  return null;
 }
 
 // Auto-optimize uploaded avatars to a crisp 160x160 WebP (preserving transparency) with JPEG fallback.
@@ -216,45 +193,29 @@ async function picture(file: File) {
   const bitmap = await createImageBitmap(file);
   try {
     const target = 160;
-    const frame = computeFraming(bitmap, target);
-    const scaled = downscaleRegion(
-      bitmap,
-      frame.sx,
-      frame.sy,
-      frame.sw,
-      frame.sh,
-      frame.dw,
-      frame.dh,
-    );
-    const canvas = document.createElement("canvas");
-    canvas.width = canvas.height = target;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error();
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "high";
-    ctx.clearRect(0, 0, target, target);
-    ctx.drawImage(
-      scaled,
-      0,
-      0,
-      scaled.width,
-      scaled.height,
-      frame.dx,
-      frame.dy,
-      frame.dw,
-      frame.dh,
-    );
-    for (const quality of [0.9, 0.8, 0.68, 0.54, 0.4]) {
-      const src = canvas.toDataURL("image/webp", quality);
-      if (src.startsWith("data:image/webp;base64,") && src.length <= 20000) return src;
+    const f = computeFraming(bitmap, target);
+    let cw = Math.max(f.dw, Math.round(f.sw));
+    let ch = Math.max(f.dh, Math.round(f.sh));
+    let { canvas: current, ctx } = makeCanvas(cw, ch);
+    ctx.drawImage(bitmap, f.sx, f.sy, f.sw, f.sh, 0, 0, cw, ch);
+    while (cw > f.dw * 2 && ch > f.dh * 2) {
+      const nw = Math.max(f.dw, Math.round(cw / 2));
+      const nh = Math.max(f.dh, Math.round(ch / 2));
+      const next = makeCanvas(nw, nh);
+      next.ctx.drawImage(current, 0, 0, cw, ch, 0, 0, nw, nh);
+      current = next.canvas;
+      cw = nw;
+      ch = nh;
     }
-    ctx.globalCompositeOperation = "destination-over";
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, target, target);
-    for (const quality of [0.86, 0.72, 0.56, 0.4, 0.28]) {
-      const src = canvas.toDataURL("image/jpeg", quality);
-      if (src.startsWith("data:image/jpeg;base64,") && src.length <= 20000) return src;
-    }
+    const out = makeCanvas(target, target);
+    out.ctx.drawImage(current, 0, 0, cw, ch, f.dx, f.dy, f.dw, f.dh);
+    const webp = encodeWithinLimit(out.canvas, "image/webp", [0.9, 0.8, 0.68, 0.54, 0.4]);
+    if (webp) return webp;
+    out.ctx.globalCompositeOperation = "destination-over";
+    out.ctx.fillStyle = "#ffffff";
+    out.ctx.fillRect(0, 0, target, target);
+    const jpeg = encodeWithinLimit(out.canvas, "image/jpeg", [0.86, 0.72, 0.56, 0.4, 0.28]);
+    if (jpeg) return jpeg;
     throw new Error();
   } finally {
     bitmap.close();

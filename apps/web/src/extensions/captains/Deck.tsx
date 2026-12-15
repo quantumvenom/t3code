@@ -163,31 +163,30 @@ export function DeckPanel({
 
   async function moveCard(widgetId: string, fromColId: string, toColId: string, cardId: string) {
     if (!deck || fromColId === toColId) return;
-    const nextWidgets = deck.widgets.map((widget) => {
+    const widgetsNext = deck.widgets.map((widget) => {
       if (widget.id !== widgetId || widget.kind !== "kanban") return widget;
-      let movedCard: (typeof widget.columns)[number]["cards"][number] | undefined;
-      const stripped = widget.columns.map((col) => {
-        if (col.id !== fromColId) return col;
-        movedCard = col.cards.find((c) => c.id === cardId);
-        return { ...col, cards: col.cards.filter((c) => c.id !== cardId) };
-      });
-      if (!movedCard) return widget;
-      const cardToInsert = movedCard;
+      const card = widget.columns
+        .find((c) => c.id === fromColId)
+        ?.cards.find((c) => c.id === cardId);
+      if (!card) return widget;
       return {
         ...widget,
-        columns: stripped.map((col) =>
-          col.id === toColId ? { ...col, cards: [...col.cards, cardToInsert] } : col,
+        columns: widget.columns.map((col) =>
+          col.id === fromColId
+            ? { ...col, cards: col.cards.filter((c) => c.id !== cardId) }
+            : col.id === toColId
+              ? { ...col, cards: [...col.cards, card] }
+              : col,
         ),
       };
     });
+    const { version, ...rest } = deck;
     const payload: CaptainDeckPayload = {
-      title: deck.title,
+      ...rest,
       attention: extended ? "extended" : "standard",
-      ...(deck.updatedAt ? { updatedAt: deck.updatedAt } : {}),
-      ...(deck.sourceJobId ? { sourceJobId: deck.sourceJobId } : {}),
-      widgets: nextWidgets,
+      widgets: widgetsNext,
     };
-    await request({ action: "saveDeck", profileId, version: deck.version, deck: payload });
+    await request({ action: "saveDeck", profileId, version, deck: payload });
   }
 
   return (

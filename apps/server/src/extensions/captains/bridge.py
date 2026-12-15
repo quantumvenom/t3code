@@ -174,23 +174,30 @@ def _deck_str(value, limit, *, nonempty=False, pattern=None):
     return value
 
 
-def _deck_opt(raw, key, limit, *, values=None, pattern=None):
-    if key not in raw or raw[key] is None:
-        return None
-    val = _deck_str(raw[key], limit, pattern=pattern)
-    if values and val not in values:
-        raise ValueError("Invalid deck option")
-    return val
+def _deck_opts(raw, spec):
+    out = {}
+    for key, limit, values, pattern in spec:
+        val = raw.get(key)
+        if val is None:
+            continue
+        _deck_str(val, limit, pattern=pattern)
+        if values and val not in values:
+            raise ValueError("Invalid deck option")
+        out[key] = val
+    return out
+
+
+_DECK_LINK_OPTS = (("tone", 16, DECK_TONES, None), ("href", 512, None, DECK_LINK), ("linkLabel", 40, None, None))
+_ROW_OPTS = (("badge", 40, None, None), *_DECK_LINK_OPTS)
+_CARD_OPTS = (("meta", 160, None, None), ("court", 40, None, None), *_DECK_LINK_OPTS)
 
 
 def _deck_table(widget):
     if set(widget) != {"id", "kind", "title", "columns", "rows"}:
         raise ValueError("Invalid table widget")
-    cols = widget["columns"]
-    rows = widget["rows"]
+    cols, rows = widget["columns"], widget["rows"]
     if not isinstance(cols, list) or not 1 <= len(cols) <= 8 or not isinstance(rows, list) or len(rows) > 40:
         raise ValueError("Invalid table bounds")
-    clean_cols = [_deck_str(c, 40, nonempty=True) for c in cols]
     clean_rows, seen = [], set()
     for row in rows:
         if not isinstance(row, dict) or not set(row) <= {"id", "cells", "badge", "tone", "href", "linkLabel"}:
@@ -199,19 +206,10 @@ def _deck_table(widget):
         if rid in seen or not isinstance(row.get("cells"), list) or len(row["cells"]) > 8:
             raise ValueError("Invalid table row")
         seen.add(rid)
-        entry = dict(id=rid, cells=[_deck_str(c, 160) for c in row["cells"]])
-        for k, lim, vals, pat in (
-            ("badge", 40, None, None),
-            ("tone", 16, DECK_TONES, None),
-            ("href", 512, None, DECK_LINK),
-            ("linkLabel", 40, None, None),
-        ):
-            opt = _deck_opt(row, k, lim, values=vals, pattern=pat)
-            if opt is not None:
-                entry[k] = opt
-        clean_rows.append(entry)
+        clean_rows.append(dict(id=rid, cells=[_deck_str(c, 160) for c in row["cells"]], **_deck_opts(row, _ROW_OPTS)))
     return dict(id=_deck_str(widget["id"], 48, pattern=DECK_ID), kind="table",
-                title=_deck_str(widget["title"], 80, nonempty=True), columns=clean_cols, rows=clean_rows)
+                title=_deck_str(widget["title"], 80, nonempty=True),
+                columns=[_deck_str(c, 40, nonempty=True) for c in cols], rows=clean_rows)
 
 
 def _deck_kanban(widget):
@@ -224,8 +222,7 @@ def _deck_kanban(widget):
     for col in cols:
         if not isinstance(col, dict) or not set(col) <= {"id", "title", "tone", "cards"}:
             raise ValueError("Invalid kanban column")
-        cid = _deck_str(col.get("id", ""), 48, pattern=DECK_ID)
-        cards = col.get("cards")
+        cid, cards = _deck_str(col.get("id", ""), 48, pattern=DECK_ID), col.get("cards")
         if cid in seen_cols or not isinstance(cards, list) or len(cards) > 25:
             raise ValueError("Invalid kanban column")
         seen_cols.add(cid)
@@ -237,23 +234,10 @@ def _deck_kanban(widget):
             if card_id in seen_cards:
                 raise ValueError("Duplicate kanban card")
             seen_cards.add(card_id)
-            item = dict(id=card_id, title=_deck_str(card.get("title", ""), 120, nonempty=True))
-            for k, lim, vals, pat in (
-                ("meta", 160, None, None),
-                ("court", 40, None, None),
-                ("tone", 16, DECK_TONES, None),
-                ("href", 512, None, DECK_LINK),
-                ("linkLabel", 40, None, None),
-            ):
-                opt = _deck_opt(card, k, lim, values=vals, pattern=pat)
-                if opt is not None:
-                    item[k] = opt
-            clean_cards.append(item)
-        col_entry = dict(id=cid, title=_deck_str(col.get("title", ""), 48, nonempty=True), cards=clean_cards)
-        tone = _deck_opt(col, "tone", 16, values=DECK_TONES)
-        if tone is not None:
-            col_entry["tone"] = tone
-        clean_cols.append(col_entry)
+            clean_cards.append(dict(id=card_id, title=_deck_str(card.get("title", ""), 120, nonempty=True),
+                                    **_deck_opts(card, _CARD_OPTS)))
+        clean_cols.append(dict(id=cid, title=_deck_str(col.get("title", ""), 48, nonempty=True),
+                               cards=clean_cards, **_deck_opts(col, (("tone", 16, DECK_TONES, None),))))
     return dict(id=_deck_str(widget["id"], 48, pattern=DECK_ID), kind="kanban",
                 title=_deck_str(widget["title"], 80, nonempty=True), columns=clean_cols)
 
@@ -262,27 +246,21 @@ def validate_deck(data):
     if not isinstance(data, dict) or not set(data) <= {"title", "attention", "updatedAt", "sourceJobId", "widgets"}:
         raise ValueError("Invalid deck")
     attention = _deck_str(data.get("attention", ""), 16)
-    if attention not in DECK_ATTENTIONS:
-        raise ValueError("Invalid deck attention")
-    widgets = data.get("widgets")
-    if not isinstance(widgets, list) or len(widgets) > 4:
-        raise ValueError("Invalid deck widgets")
+    if attention not in DECK_ATTENTIONS or not isinstance(data.get("widgets"), list) or len(data["widgets"]) > 4:
+        raise ValueError("Invalid deck")
     clean_widgets, seen = [], set()
-    for w in widgets:
-        if not isinstance(w, dict):
-            raise ValueError("Invalid deck widget")
-        kind = w.get("kind")
-        parsed = _deck_table(w) if kind == "table" else _deck_kanban(w) if kind == "kanban" else None
-        if parsed is None or parsed["id"] in seen:
-            raise ValueError("Unsupported or duplicate deck widget")
+    for w in data["widgets"]:
+        parser = _deck_table if isinstance(w, dict) and w.get("kind") == "table" else (
+            _deck_kanban if isinstance(w, dict) and w.get("kind") == "kanban" else None)
+        if parser is None:
+            raise ValueError("Unsupported deck widget")
+        parsed = parser(w)
+        if parsed["id"] in seen:
+            raise ValueError("Duplicate deck widget")
         seen.add(parsed["id"])
         clean_widgets.append(parsed)
-    out = dict(title=_deck_str(data.get("title", ""), 80, nonempty=True), attention=attention, widgets=clean_widgets)
-    for k, lim, pat in (("updatedAt", 40, None), ("sourceJobId", 36, IDS)):
-        opt = _deck_opt(data, k, lim, pattern=pat)
-        if opt is not None:
-            out[k] = opt
-    return out
+    return dict(title=_deck_str(data.get("title", ""), 80, nonempty=True), attention=attention,
+                widgets=clean_widgets, **_deck_opts(data, (("updatedAt", 40, None, None), ("sourceJobId", 36, None, IDS))))
 
 
 def deck_version(payload):

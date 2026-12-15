@@ -381,6 +381,9 @@ export default function Captains({
   function setRail(nextRail: "closed" | "crew" | "deck", nextExtended = deckExtended) {
     setRailState({ profileId, version: activeVersion, rail: nextRail, extended: nextExtended });
   }
+  function toggleDeck() {
+    setRail(deckOpen ? "closed" : "deck", deckOpen ? deckExtended : deck?.attention === "extended");
+  }
   const onDeckShortcut = useEffectEvent((event: KeyboardEvent) => {
     if (
       event.altKey &&
@@ -390,10 +393,7 @@ export default function Captains({
       event.key.toLowerCase() === "d"
     ) {
       event.preventDefault();
-      setRail(
-        deckOpen ? "closed" : "deck",
-        deckOpen ? deckExtended : deck?.attention === "extended",
-      );
+      toggleDeck();
     }
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- bind the local Alt+D Deck toggle shortcut to window while Captains is mounted.
@@ -420,12 +420,7 @@ export default function Captains({
           size="sm"
           aria-pressed={deckOpen}
           title={gt`Deck (Alt+D)`}
-          onClick={() =>
-            setRail(
-              deckOpen ? "closed" : "deck",
-              deckOpen ? deckExtended : deck?.attention === "extended",
-            )
-          }
+          onClick={toggleDeck}
         >
           <LayoutDashboardIcon />
           {gt`Deck`}
