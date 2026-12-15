@@ -55,7 +55,7 @@ export default function CaptainsPanel({
             isActive={profile.id === selected}
             onClick={() => visit(profile.id)}
           >
-            <Picture profile={profile} />
+            <Picture profile={profile} size="md" />
             <span className="flex min-w-0 flex-1 flex-col text-start">
               <span className="truncate text-sidebar-foreground">{profile.name}</span>
               <span className="truncate text-xs font-normal text-muted-foreground">

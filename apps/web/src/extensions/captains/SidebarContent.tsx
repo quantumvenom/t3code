@@ -10,7 +10,6 @@ import { localEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import { captainsEnabled } from "../forkExtensions";
 import { useForkExtensionGates } from "../serverGates";
 import { CaptainsButton } from "./CaptainsButton";
-import captainsMark from "./captains.svg?inline";
 
 const loadPanel = () => import("./CaptainsPanel");
 const CaptainsPanel = lazy(loadPanel);
@@ -98,7 +97,6 @@ const SectionNavigation = memo(function SectionNavigation({
         controls={id + "-captains"}
         expanded={!!open}
         onClick={() => setOpen(!open)}
-        icon={<img src={captainsMark} alt="" className="size-5" />}
       />
       <div
         id={id + "-captains"}

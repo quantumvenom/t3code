@@ -40,7 +40,16 @@ export function useProfiles(board: CaptainBoard | null): readonly CaptainProfile
   );
 }
 
-export function Picture({ profile, large = false }: { profile: CaptainProfile; large?: boolean }) {
+export function Picture({
+  profile,
+  large = false,
+  size,
+}: {
+  profile: CaptainProfile;
+  large?: boolean;
+  size?: "sm" | "md" | "lg";
+}) {
+  const resolvedSize = size ?? (large ? "lg" : "sm");
   const initials = profile.name
     .trim()
     .split(/\s+/)
@@ -53,7 +62,11 @@ export function Picture({ profile, large = false }: { profile: CaptainProfile; l
       aria-hidden="true"
       className={cn(
         "inline-flex shrink-0 items-center justify-center overflow-hidden font-semibold",
-        large ? "size-18 rounded-2xl text-2xl" : "size-7 rounded-lg text-2xs",
+        resolvedSize === "lg"
+          ? "size-18 rounded-2xl text-2xl"
+          : resolvedSize === "md"
+            ? "size-9 rounded-xl text-xs"
+            : "size-7 rounded-lg text-2xs",
         profile.role === "accounting"
           ? "bg-success/15 text-success"
           : profile.role === "procurement"

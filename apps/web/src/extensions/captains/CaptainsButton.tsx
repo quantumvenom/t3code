@@ -15,7 +15,7 @@ export const CaptainsButton = memo(function CaptainsButton({
   controls: string;
   expanded: boolean;
   onClick: () => void;
-  icon: ReactNode;
+  icon?: ReactNode;
   action?: ReactNode;
 }) {
   return (
@@ -29,8 +29,10 @@ export const CaptainsButton = memo(function CaptainsButton({
         onClick={onClick}
         className="h-9 min-w-0 flex-1"
       >
-        <span className="flex size-5 shrink-0 items-center justify-center">{icon}</span>
-        <span className="truncate font-semibold tracking-tight">{label}</span>
+        {icon && <span className="flex size-5 shrink-0 items-center justify-center">{icon}</span>}
+        <span className={cn("truncate font-semibold tracking-tight", !icon && "text-base")}>
+          {label}
+        </span>
         <ChevronRightIcon
           className={cn(
             "ms-auto size-3.5 text-muted-foreground",
