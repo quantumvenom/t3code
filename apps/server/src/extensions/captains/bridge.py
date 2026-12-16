@@ -1,5 +1,6 @@
 """T3's private board on the local Hermes gateway. One bounded request on stdin."""
 import base64
+from collections import deque
 import contextlib
 import fcntl
 import hashlib
@@ -10,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -164,20 +166,27 @@ def captain_file(key, name):
 
 
 CHAT_THREAD_RE = re.compile(r"^[a-zA-Z0-9:_-]{1,128}$")
+SKILL_SLUG_RE = re.compile(r"^[a-z0-9-]{1,64}$")
+DEFAULT_SKILL_REPO = Path("/mnt/c/Users/steal/.t3/scratch/2026-12-12-please-find-skills-from-claude-147afa14")
+SKIP_SKILL_DIRS = frozenset({".archive", ".curator_backups", ".hub", ".locks", "__pycache__", "node_modules"})
+
+
+def _read_chat_json(key):
+    path = captain_file(key, "chat.json")
+    if not path.exists():
+        return {}
+    try:
+        if path.stat().st_size > 2048:
+            return {}
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (ValueError, TypeError, OSError):
+        return {}
 
 
 def read_chat_thread(key):
-    path = captain_file(key, "chat.json")
-    if not path.exists():
-        return None
-    try:
-        if path.stat().st_size > 1024:
-            return None
-        data = json.loads(path.read_text(encoding="utf-8"))
-        tid = data.get("threadId") if isinstance(data, dict) else None
-        return tid if isinstance(tid, str) and CHAT_THREAD_RE.fullmatch(tid) else None
-    except (ValueError, TypeError, OSError):
-        return None
+    tid = _read_chat_json(key).get("threadId")
+    return tid if isinstance(tid, str) and CHAT_THREAD_RE.fullmatch(tid) else None
 
 
 def save_chat_thread(key, thread_id):
@@ -185,7 +194,374 @@ def save_chat_thread(key, thread_id):
         check_text(thread_id, 128)
         if not CHAT_THREAD_RE.fullmatch(thread_id):
             raise ValueError("Invalid chat thread")
-    atomic_write(captain_file(key, "chat.json"), json.dumps({"threadId": thread_id}))
+    data = _read_chat_json(key)
+    data["threadId"] = thread_id
+    atomic_write(captain_file(key, "chat.json"), json.dumps(data))
+
+
+def read_hermes_session(key):
+    sid = _read_chat_json(key).get("sessionId")
+    return sid if isinstance(sid, str) and CHAT_THREAD_RE.fullmatch(sid) else None
+
+
+def save_hermes_session(key, session_id):
+    if session_id is not None:
+        check_text(session_id, 128)
+        if not CHAT_THREAD_RE.fullmatch(session_id):
+            raise ValueError("Invalid Hermes session")
+    data = _read_chat_json(key)
+    data["sessionId"] = session_id
+    atomic_write(captain_file(key, "chat.json"), json.dumps(data))
+
+
+def skill_repo_root():
+    override = os.environ.get("T3_CAPTAINS_SKILL_REPO", "").strip()
+    if override:
+        candidate = Path(override)
+        if candidate.is_dir() and not candidate.is_symlink() and (candidate / "skills").is_dir():
+            return candidate
+        return None
+    cfg = ROOT / "captains" / "skill-repo.json"
+    if cfg.is_file() and not cfg.is_symlink() and cfg.stat().st_size <= 2048:
+        try:
+            raw = json.loads(cfg.read_text(encoding="utf-8"))
+            p = raw.get("path") if isinstance(raw, dict) else None
+            if isinstance(p, str) and p.strip():
+                candidate = Path(p.strip())
+                if candidate.is_dir() and not candidate.is_symlink() and (candidate / "skills").is_dir():
+                    return candidate
+        except (ValueError, OSError):
+            pass
+    if ROOT == Path.home() / ".hermes":
+        if DEFAULT_SKILL_REPO.is_dir() and not DEFAULT_SKILL_REPO.is_symlink() and (DEFAULT_SKILL_REPO / "skills").is_dir():
+            return DEFAULT_SKILL_REPO
+    return None
+
+
+def _read_skill_meta(skill_md):
+    try:
+        if not skill_md.is_file() or skill_md.is_symlink() or skill_md.stat().st_size > 65536:
+            return None
+        raw = skill_md.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return None
+    slug = skill_md.parent.name
+    desc = ""
+    if raw.startswith("---"):
+        end = raw.find("\n---", 3)
+        if end > 0:
+            fm = raw[3:end]
+            fm_name = _read_yaml_scalar(fm, "name")
+            if fm_name and SKILL_SLUG_RE.fullmatch(fm_name):
+                slug = fm_name
+            desc = _read_yaml_scalar(fm, "description")[:320]
+    if not SKILL_SLUG_RE.fullmatch(slug):
+        return None
+    return slug, desc
+
+
+def _bundled_skill_names(skills_dir):
+    manifest = skills_dir / ".bundled_manifest"
+    if not manifest.is_file() or manifest.is_symlink():
+        return set()
+    try:
+        return {line.split(":", 1)[0].strip() for line in manifest.read_text(encoding="utf-8", errors="ignore").splitlines() if ":" in line}
+    except OSError:
+        return set()
+
+
+def _iter_skill_files(base_dir, *, max_depth=3):
+    if not base_dir.is_dir() or base_dir.is_symlink():
+        return
+    queue = deque([(base_dir, 0)])
+    while queue:
+        current, depth = queue.popleft()
+        try:
+            entries = sorted(current.iterdir(), key=lambda p: p.name.casefold())
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.is_symlink() or entry.name in SKIP_SKILL_DIRS or entry.name.startswith("."):
+                continue
+            if entry.is_dir():
+                skill_md = entry / "SKILL.md"
+                if skill_md.is_file() and not skill_md.is_symlink():
+                    yield skill_md
+                elif depth < max_depth:
+                    queue.append((entry, depth + 1))
+
+
+def installed_profile_skills(hermes_profile):
+    if not hermes_profile:
+        return []
+    skills_dir = ROOT / "profiles" / hermes_profile / "skills"
+    if not skills_dir.is_dir() or skills_dir.is_symlink():
+        return []
+    bundled = _bundled_skill_names(skills_dir)
+    has_bundled_pack = (skills_dir / ".bundled_manifest").is_file()
+    candidates = []
+    # Always prioritize a profile-named folder (e.g. profiles/accounting/skills/accounting/*) and top-level skills.
+    named_sub = skills_dir / hermes_profile
+    if named_sub.is_dir() and not named_sub.is_symlink():
+        candidates.extend(_iter_skill_files(named_sub, max_depth=1))
+    candidates.extend(_iter_skill_files(skills_dir, max_depth=0))
+    if not has_bundled_pack:
+        candidates.extend(_iter_skill_files(skills_dir, max_depth=2))
+    found = []
+    seen = set()
+    for skill_md in candidates:
+        meta = _read_skill_meta(skill_md)
+        if not meta:
+            continue
+        slug, _ = meta
+        if slug in bundled or slug in seen:
+            continue
+        seen.add(slug)
+        found.append(slug)
+    return found[:32]
+
+
+def discover_skills(workers=None, profile_id=None, extra_profiles=()):
+    catalog = {}
+    paths = {}
+
+    def register(skill_md, source_kind):
+        meta = _read_skill_meta(skill_md)
+        if not meta:
+            return
+        slug, desc = meta
+        if slug not in paths:
+            paths[slug] = skill_md
+            catalog[slug] = dict(name=slug, description=desc, source=source_kind)
+        elif not catalog[slug]["description"] and desc:
+            catalog[slug]["description"] = desc
+
+    repo = skill_repo_root()
+    if repo:
+        for skill_md in _iter_skill_files(repo / "skills", max_depth=1):
+            register(skill_md, "repo")
+
+    active_workers = workers if workers is not None else profiles()
+    selected_hermes = []
+    if profile_id and profile_id in active_workers and active_workers[profile_id].get("hermesProfile"):
+        selected_hermes.append(active_workers[profile_id]["hermesProfile"])
+    for hp in extra_profiles:
+        if hp and hp not in selected_hermes:
+            selected_hermes.append(hp)
+    for worker in active_workers.values():
+        hp = worker.get("hermesProfile")
+        if hp and hp not in selected_hermes:
+            selected_hermes.append(hp)
+    for hp in selected_hermes:
+        sdir = ROOT / "profiles" / hp / "skills"
+        bundled = _bundled_skill_names(sdir)
+        for skill_md in _iter_skill_files(sdir, max_depth=2):
+            meta = _read_skill_meta(skill_md)
+            if meta and meta[0] not in bundled:
+                register(skill_md, "profile")
+
+    for role_list in SKILLS.values():
+        for relative in role_list:
+            candidate = ROOT / relative / "SKILL.md"
+            if candidate.is_file() and not candidate.is_symlink():
+                register(candidate, "hermes")
+
+    shared = ROOT / "skills"
+    bundled_shared = _bundled_skill_names(shared)
+    for skill_md in _iter_skill_files(shared, max_depth=1):
+        meta = _read_skill_meta(skill_md)
+        if meta and meta[0] not in bundled_shared:
+            register(skill_md, "hermes")
+    for skill_md in _iter_skill_files(shared, max_depth=2):
+        if len(catalog) >= 256:
+            break
+        register(skill_md, "hermes")
+
+    ordered = sorted(
+        catalog.values(),
+        key=lambda item: (0 if item["source"] == "repo" else (1 if item["source"] == "profile" else 2), item["name"]),
+    )[:256]
+    keep = {item["name"] for item in ordered}
+    return ordered, {k: v for k, v in paths.items() if k in keep}
+
+
+def _find_profile_skill_dir(skills_dir, slug):
+    direct = skills_dir / slug
+    if direct.is_dir() and not direct.is_symlink() and (direct / "SKILL.md").is_file():
+        return direct
+    for skill_md in _iter_skill_files(skills_dir, max_depth=2):
+        meta = _read_skill_meta(skill_md)
+        if meta and meta[0] == slug:
+            return skill_md.parent
+    return None
+
+
+def _sync_skill_folder(source_md, target_dir):
+    if target_dir.is_symlink():
+        raise ValueError("Invalid skill target")
+    source_dir = source_md.parent
+    content = source_md.read_bytes()
+    target_md = target_dir / "SKILL.md"
+    target_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if target_dir.resolve() != target_dir:
+        raise ValueError("Invalid skill target")
+    if target_md.is_file() and target_md.read_bytes() == content:
+        return
+    atomic_write(target_md, content.decode("utf-8"))
+    for subdir_name in ("references", "assets", "scripts"):
+        src_sub = source_dir / subdir_name
+        if not src_sub.is_dir() or src_sub.is_symlink():
+            continue
+        dst_sub = target_dir / subdir_name
+        if dst_sub.is_symlink():
+            continue
+        for item in src_sub.rglob("*"):
+            if item.is_symlink() or not item.is_file() or item.parent.name == "__pycache__":
+                continue
+            rel = item.relative_to(src_sub)
+            dst_file = dst_sub / rel
+            dst_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if not dst_file.exists() or dst_file.read_bytes() != item.read_bytes():
+                dst_file.write_bytes(item.read_bytes())
+
+
+def _remove_skill_folder(skills_dir, slug):
+    target_dir = _find_profile_skill_dir(skills_dir, slug)
+    if target_dir is None:
+        return
+    resolved_root = skills_dir.resolve()
+    resolved_target = target_dir.resolve()
+    if target_dir.is_symlink() or resolved_target == resolved_root or not resolved_target.is_relative_to(resolved_root):
+        raise ValueError("Invalid skill removal target")
+    shutil.rmtree(resolved_target)
+
+
+def create_skill(req):
+    repo = skill_repo_root()
+    if repo is None:
+        raise ValueError("Skill repository not found")
+    name = check_text(req["name"], 64).strip()
+    if not SKILL_SLUG_RE.fullmatch(name):
+        raise ValueError("Invalid skill name")
+    description = " ".join(check_text(req.get("description", ""), 320).split())
+    body = check_text(req["body"], 12000).strip()
+    if not body:
+        raise ValueError("Skill instructions required")
+    target_dir = repo / "skills" / name
+    target_md = target_dir / "SKILL.md"
+    if target_dir.exists() or target_dir.is_symlink():
+        raise ValueError("Skill already exists")
+    safe_desc = description.replace('"', "'")
+    frontmatter = f'---\nname: {name}\ndescription: "{safe_desc}"\n---\n\n'
+    text = frontmatter + body + "\n"
+    atomic_write(target_md, text)
+    # Record in SKILLS.md catalog if present.
+    catalog_md = repo / "SKILLS.md"
+    if catalog_md.is_file() and not catalog_md.is_symlink():
+        existing = catalog_md.read_text(encoding="utf-8")
+        row = f"| [`{name}`](skills/{name}/SKILL.md) | {description or 'Created from Captains'} |"
+        marker = "## Captain-created skills"
+        if marker in existing:
+            idx = existing.index(marker)
+            table_header = "|---|---|"
+            header_idx = existing.find(table_header, idx)
+            if header_idx != -1:
+                insert_at = header_idx + len(table_header)
+                updated = existing[:insert_at] + "\n" + row + existing[insert_at:]
+                atomic_write(catalog_md, updated)
+        else:
+            updated = existing.rstrip() + f"\n\n{marker}\n\n| Skill | Description |\n|---|---|\n{row}\n"
+            atomic_write(catalog_md, updated)
+    # Mirror to shared ~/.hermes/skills/<name>/SKILL.md when not already present.
+    shared_dir = ROOT / "skills" / name
+    if not shared_dir.exists() and not shared_dir.is_symlink():
+        atomic_write(shared_dir / "SKILL.md", text)
+    # Optionally attach to the active Captain right away.
+    profile_id = req.get("profileId")
+    if profile_id and req.get("attachToProfile"):
+        workers = profiles()
+        if profile_id in workers:
+            current = workers[profile_id]
+            existing_skills = list(current["skills"])
+            if name not in existing_skills and len(existing_skills) < 32:
+                save_profile({**current, "skills": [*existing_skills, name]})
+    return name
+
+
+def read_hermes_chat(hermes_profile, session_id):
+    if not hermes_profile:
+        return [], []
+    db_path = ROOT / "profiles" / hermes_profile / "state.db"
+    if not db_path.is_file() or db_path.is_symlink():
+        return [], []
+    try:
+        with contextlib.closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True, timeout=2)) as hconn:
+            hconn.row_factory = sqlite3.Row
+            session_rows = hconn.execute(
+                """
+                SELECT id, coalesce(nullif(title, ''), id) AS title,
+                       coalesce(started_at, 0) AS started_at,
+                       coalesce(last_activity_at, started_at, 0) AS last_activity_at,
+                       coalesce(message_count, 0) AS message_count,
+                       model
+                FROM sessions
+                WHERE coalesce(archived, 0) = 0
+                  AND coalesce(hidden, 0) = 0
+                  AND (source IN ('local', 'cli', 'oneshot', 'web') OR id = ?)
+                ORDER BY coalesce(last_activity_at, started_at, 0) DESC
+                LIMIT 20
+                """,
+                (session_id or "",),
+            ).fetchall()
+            sessions = [
+                dict(
+                    id=str(r["id"])[:128],
+                    title=str(r["title"] or r["id"])[:160],
+                    startedAt=float(r["started_at"] or 0),
+                    lastActivityAt=float(r["last_activity_at"] or 0),
+                    messageCount=int(r["message_count"] or 0),
+                    model=str(r["model"])[:128] if r["model"] else None,
+                )
+                for r in session_rows
+                if isinstance(r["id"], str) and CHAT_THREAD_RE.fullmatch(r["id"])
+            ]
+            messages = []
+            if session_id:
+                msg_rows = hconn.execute(
+                    """
+                    SELECT id, role, content, timestamp, display_metadata
+                    FROM messages
+                    WHERE session_id = ?
+                      AND role IN ('user', 'assistant')
+                      AND coalesce(active, 1) = 1
+                    ORDER BY id DESC
+                    LIMIT 200
+                    """,
+                    (session_id,),
+                ).fetchall()
+                for r in reversed(msg_rows):
+                    meta_raw = r["display_metadata"]
+                    if isinstance(meta_raw, str) and "model_only" in meta_raw:
+                        try:
+                            meta = json.loads(meta_raw)
+                            if isinstance(meta, dict) and meta.get("model_only"):
+                                continue
+                        except ValueError:
+                            pass
+                    content = r["content"]
+                    if not isinstance(content, str) or not content.strip():
+                        continue
+                    messages.append(
+                        dict(
+                            id=str(r["id"]),
+                            role=r["role"],
+                            content=content[:32000],
+                            timestamp=float(r["timestamp"] or 0),
+                        )
+                    )
+            return sessions, messages
+    except sqlite3.Error:
+        return [], []
 
 
 def check_text(value, limit):
@@ -351,11 +727,31 @@ def extract_handoff_deck(entries):
     return None
 
 
-def resolve_deck(key, entries):
+def extract_message_deck(messages):
+    for msg in reversed(messages):
+        if msg.get("role") != "assistant":
+            continue
+        text = msg.get("content") or ""
+        matches = DECK_FENCE.findall(text)
+        for raw in reversed(matches):
+            if len(raw) > 32768:
+                continue
+            try:
+                parsed = validate_deck(json.loads(raw))
+            except (ValueError, TypeError):
+                continue
+            return dict(parsed, version=deck_version(parsed))
+    return None
+
+
+def resolve_deck(key, entries, messages=()):
     try:
         saved = read_deck(key)
     except (ValueError, TypeError, OSError):
         saved = None
+    from_messages = extract_message_deck(messages)
+    if from_messages is not None:
+        return from_messages
     from_chat = extract_handoff_deck(entries)
     if from_chat is None:
         return saved
@@ -393,6 +789,8 @@ def read_profile(key, record):
     merged = {**PREFERENCES, **record}
     merged["defaultModel"] = dict(merged["defaultModel"])
     merged["authorizedSubagents"] = [dict(item) for item in merged["authorizedSubagents"]]
+    if not merged.get("skillsManaged") and merged.get("hermesProfile") and not merged.get("skills"):
+        merged["skills"] = installed_profile_skills(merged["hermesProfile"])
     return merged
 
 
@@ -445,12 +843,16 @@ def remove_profile(conn, key, revision):
     (DIRECTORY / ".profiles-managed").touch()
 
 
-def sources(role):
+def sources(role, hermes_profile=None):
     result = {}
     for relative in SKILLS[role]:
         source = ROOT / relative / "SKILL.md"
         if source.is_file() and source.resolve() == source and source.stat().st_size <= 65536:
             result[source.parent.name] = source
+    _, discovered = discover_skills(extra_profiles=(hermes_profile,) if hermes_profile else ())
+    for slug, path in discovered.items():
+        if slug not in result:
+            result[slug] = path
     return result
 
 
@@ -680,22 +1082,33 @@ def save_profile(data, *, create_hermes_profile=False):
                 raise ValueError("Invalid WebP")
         else:
             raise ValueError("Invalid picture")
-    selected, allowed = data["skills"], sources(role)
-    if len(selected) > 6 or len(set(selected)) != len(selected) or set(selected) - allowed.keys():
+    selected, allowed = data["skills"], sources(role, hermes_profile)
+    if len(selected) > 32 or len(set(selected)) != len(selected) or set(selected) - allowed.keys():
         raise ValueError("Invalid skill selection")
+    previous_skills = list(current["skills"]) if current else []
     worker = dict(id=key, role=role, name=name, avatar=avatar,
-                  skills=selected, defaultModel=default_model,
+                  skills=selected, skillsManaged=True, defaultModel=default_model,
                   authorizedSubagents=authorized_subagents,
                   hermesProfile=hermes_profile, revision=revision + 1, **prefs)
     if current and current.get("originalRole", current["role"]) != role:
         worker["originalRole"] = current.get("originalRole", current["role"])
     if create_hermes_profile and hermes_profile:
         create_local_hermes_profile(hermes_profile, name, role, prefs["description"], default_model)
-    if not hermes_profile:
+    if hermes_profile:
+        target_skills_dir = ROOT / "profiles" / hermes_profile / "skills"
+        for removed in set(previous_skills) - set(selected):
+            _remove_skill_folder(target_skills_dir, removed)
+        for skill in selected:
+            existing_dir = _find_profile_skill_dir(target_skills_dir, skill)
+            if existing_dir is not None:
+                continue
+            _sync_skill_folder(allowed[skill], target_skills_dir / skill)
+    else:
         worker_id = worker_name(worker)
         ensure_worker(worker_id, role)
+        target_skills_dir = profile(worker_id) / "skills"
         for skill in selected:
-            target = profile(worker_id) / "skills" / skill / "SKILL.md"
+            target = target_skills_dir / skill / "SKILL.md"
             content = allowed[skill].read_bytes()
             if target.resolve() != target or not re.search(
                     rb"(?m)^name:\s*" + skill.encode() + rb"\s*$", content):
@@ -966,10 +1379,15 @@ def conversation(conn, workers, key, before):
                             thread=item["thread"] or "chat", replies=reply_map.get(item["job"], [])[-6:],
                             status=job_status([r["status"] for r in group]),
                             steps=[stage_view(row, workers) for row in group]))
+    hermes_session_id = read_hermes_session(key)
+    hermes_sessions, hermes_messages = read_hermes_chat(linked, hermes_session_id)
     return dict(profileId=key, workspace=str(DIRECTORY / "workspaces"),
                 instructions={name: instruction(key, name) for name in FILES},
                 chatThreadId=read_chat_thread(key),
-                deck=resolve_deck(key, entries if before is None else []),
+                hermesSessionId=hermes_session_id,
+                hermesSessions=hermes_sessions,
+                hermesMessages=hermes_messages,
+                deck=resolve_deck(key, entries if before is None else [], hermes_messages),
                 automations=automations(key), entries=entries, older=len(rows) > 8)
 
 
@@ -994,10 +1412,30 @@ def snapshot(conn, online, selected=None, profile_id=None, before=None):
             detail = dict(id=selected, brief=rows[0]["brief"],
                           steps=[stage_view(row, workers) for row in rows])
     available = local_profiles()
+    skill_catalog, discovered_paths = discover_skills(workers, profile_id)
+    repo_root = skill_repo_root()
+    available_skills = {}
+    for role in SPECIALISTS:
+        role_names = []
+        seen = set()
+        for relative in SKILLS[role]:
+            src = ROOT / relative / "SKILL.md"
+            if src.is_file() and src.resolve() == src and src.stat().st_size <= 65536:
+                slug = src.parent.name
+                if slug not in seen:
+                    seen.add(slug)
+                    role_names.append(slug)
+        for item in skill_catalog:
+            if item["name"] not in seen and item["name"] in discovered_paths:
+                seen.add(item["name"])
+                role_names.append(item["name"])
+        available_skills[role] = role_names[:256]
     return dict(online=online, jobs=jobs, detail=detail,
-                profiles=[{k: v for k, v in p.items() if k != "originalRole"} for p in workers.values()],
+                profiles=[{k: v for k, v in p.items() if k not in ("originalRole", "skillsManaged")} for p in workers.values()],
                 conversation=conversation(conn, workers, profile_id, before),
-                availableSkills={role: list(sources(role)) for role in SPECIALISTS},
+                availableSkills=available_skills,
+                skillCatalog=skill_catalog,
+                skillRepoPath=str(repo_root) if repo_root else None,
                 availableProfiles=available,
                 availableProfileMeta=local_profile_meta(available))
 
@@ -1042,6 +1480,10 @@ def handle(req, *, clock=None):
             save_deck(conn, profile_id, req)
         elif action == "setChatThread":
             save_chat_thread(profile_id, req["threadId"])
+        elif action == "setHermesSession":
+            save_hermes_session(profile_id, req["sessionId"])
+        elif action == "createSkill":
+            create_skill(req)
         elif action in ("saveAutomation", "deleteAutomation"):
             edit_rule(profile_id, req)
         elif action == "runAutomation" and online:

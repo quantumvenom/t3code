@@ -557,6 +557,108 @@ class BridgeTest(unittest.TestCase):
                 createHermesProfile=True,
             ))
 
+    def test_skill_repo_sync_create_and_remove_on_linked_hermes_profile(self):
+        repo = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (repo / "skills" / "existing-skill").mkdir(parents=True)
+        (repo / "skills" / "existing-skill" / "SKILL.md").write_text(
+            '---\nname: existing-skill\ndescription: "From repo"\n---\n# Existing\n',
+            encoding="utf-8",
+        )
+        (repo / "SKILLS.md").write_text(
+            "# Directory\n\n## Captain-created skills\n\n| Skill | Description |\n|---|---|\n",
+            encoding="utf-8",
+        )
+        hp_dir = bridge.ROOT / "profiles" / "procurement"
+        (hp_dir / "skills" / "cost-code").mkdir(parents=True)
+        (hp_dir / "skills" / "cost-code" / "SKILL.md").write_text(
+            '---\nname: cost-code\ndescription: "Cost codes"\n---\n# Cost Code\n',
+            encoding="utf-8",
+        )
+        with patch.dict(bridge.os.environ, {"T3_CAPTAINS_SKILL_REPO": str(repo)}):
+            base = bridge.profiles()["procurement"]
+            linked = bridge.handle(dict(
+                action="saveProfile",
+                profile=dict(base, hermesProfile="procurement", skills=["cost-code", "existing-skill"]),
+            ))
+            self.assertEqual(linked["skillRepoPath"], str(repo))
+            names = [item["name"] for item in linked["skillCatalog"]]
+            self.assertIn("existing-skill", names)
+            self.assertIn("cost-code", names)
+            self.assertTrue((hp_dir / "skills" / "existing-skill" / "SKILL.md").is_file())
+
+            # Creating a new skill writes into the repo, updates SKILLS.md, mirrors to ~/.hermes/skills, and attaches.
+            created = bridge.handle(dict(
+                action="createSkill",
+                profileId="procurement",
+                name="vendor-followup",
+                description="Draft vendor follow-ups",
+                body="# Vendor Follow-up\nCheck open ship dates.",
+                attachToProfile=True,
+            ))
+            self.assertTrue((repo / "skills" / "vendor-followup" / "SKILL.md").is_file())
+            self.assertIn("`vendor-followup`", (repo / "SKILLS.md").read_text(encoding="utf-8"))
+            self.assertTrue((bridge.ROOT / "skills" / "vendor-followup" / "SKILL.md").is_file())
+            self.assertTrue((hp_dir / "skills" / "vendor-followup" / "SKILL.md").is_file())
+            proc = next(p for p in created["profiles"] if p["id"] == "procurement")
+            self.assertIn("vendor-followup", proc["skills"])
+
+            # Removing a skill from the Captain removes only the profile copy, leaving the repo intact.
+            bridge.handle(dict(
+                action="saveProfile",
+                profile=dict(proc, skills=["cost-code"]),
+            ))
+            self.assertFalse((hp_dir / "skills" / "vendor-followup").exists())
+            self.assertFalse((hp_dir / "skills" / "existing-skill").exists())
+            self.assertTrue((repo / "skills" / "vendor-followup" / "SKILL.md").is_file())
+            self.assertTrue((repo / "skills" / "existing-skill" / "SKILL.md").is_file())
+
+    def test_hermes_session_history_and_deck_extraction(self):
+        hp_dir = bridge.ROOT / "profiles" / "procurement"
+        hp_dir.mkdir(parents=True)
+        hdb = hp_dir / "state.db"
+        with bridge.contextlib.closing(bridge.sqlite3.connect(hdb)) as hconn:
+            hconn.execute("""
+                CREATE TABLE sessions (
+                    id TEXT PRIMARY KEY, source TEXT, title TEXT, started_at REAL,
+                    last_activity_at REAL, message_count INTEGER, model TEXT,
+                    archived INTEGER DEFAULT 0, hidden INTEGER DEFAULT 0
+                )
+            """)
+            hconn.execute("""
+                CREATE TABLE messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, role TEXT,
+                    content TEXT, timestamp REAL, active INTEGER DEFAULT 1,
+                    display_metadata TEXT
+                )
+            """)
+            hconn.execute(
+                "INSERT INTO sessions VALUES (?, 'cli', 'Quote check', 1000, 1010, 2, 'gpt-6.1-terra', 0, 0)",
+                ("sess-1",),
+            )
+            hconn.execute(
+                "INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, 'user', 'Hi', 1000)",
+                ("sess-1",),
+            )
+            deck_json = json.dumps({
+                "title": "Live Deck",
+                "attention": "standard",
+                "widgets": [{"id": "w1", "kind": "table", "title": "Orders", "columns": ["PO"], "rows": [{"id": "r1", "cells": ["PO-1"]}]}],
+            })
+            hconn.execute(
+                "INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, 'assistant', ?, 1005)",
+                ("sess-1", "Hello!\n```deck\n" + deck_json + "\n```"),
+            )
+            hconn.commit()
+        base = bridge.profiles()["procurement"]
+        bridge.handle(dict(action="saveProfile", profile=dict(base, hermesProfile="procurement")))
+        bound = bridge.handle(dict(action="setHermesSession", profileId="procurement", sessionId="sess-1"))
+        conv = bound["conversation"]
+        self.assertEqual(conv["hermesSessionId"], "sess-1")
+        self.assertEqual(len(conv["hermesSessions"]), 1)
+        self.assertEqual([m["role"] for m in conv["hermesMessages"]], ["user", "assistant"])
+        self.assertIsNotNone(conv["deck"])
+        self.assertEqual(conv["deck"]["title"], "Live Deck")
+
 
 if __name__ == "__main__":
     unittest.main()

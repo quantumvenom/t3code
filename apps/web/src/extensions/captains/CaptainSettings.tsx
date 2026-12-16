@@ -1,17 +1,15 @@
 import { useBlocker } from "@tanstack/react-router";
 import {
   DEFAULT_CAPTAIN_MODEL,
-  type CaptainAutomation,
   type CaptainBoard,
   type CaptainProfile,
   type CaptainRequest,
   type EnvironmentId,
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { BotIcon, CpuIcon, FileTextIcon, MonitorIcon, Settings2Icon } from "lucide-react";
+import { BookOpenIcon, CpuIcon, FileTextIcon, MonitorIcon, Settings2Icon } from "lucide-react";
 import { useRef, useState } from "react";
 import { Button } from "../../components/ui/button";
-import { Checkbox } from "../../components/ui/checkbox";
 import { Dialog, DialogPopup, DialogTitle } from "../../components/ui/dialog";
 import { Input } from "../../components/ui/input";
 import {
@@ -25,14 +23,14 @@ import { Switch } from "../../components/ui/switch";
 import { Textarea } from "../../components/ui/textarea";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { cn, randomUUID } from "../../lib/utils";
-import { Automations } from "./Automations";
 import { CaptainModelSettings } from "./CaptainModelSettings";
+import { CaptainSkillsSettings } from "./CaptainSkillsSettings";
 import { AvatarEditor, Gateway, teams, useLabels } from "./Profiles";
 import type { BoardRequest } from "./useBoard";
 
 type FileName = "AGENTS.md" | "CREW.md";
 type Edit = { file: FileName; text: string; version: string; original: string };
-type Tab = "general" | "agents" | "instructions" | "automations" | "environment";
+type Tab = "general" | "skills" | "agents" | "instructions" | "environment";
 const files = ["AGENTS.md", "CREW.md"] as const;
 const HERMES_NONE = "__none__";
 const HERMES_CREATE = "__create__";
@@ -69,7 +67,7 @@ export function CaptainSettings({
   const gt = useGT();
   const labels = useLabels();
   const [tab, setTab] = useState<Tab>("general");
-  const [baseline] = useState<CaptainProfile>(
+  const [baseline, setBaseline] = useState<CaptainProfile>(
     () =>
       initial ?? {
         id: "p-" + randomUUID().replaceAll("-", "").slice(0, 12),
@@ -91,7 +89,6 @@ export function CaptainSettings({
   const [newHermesSlug, setNewHermesSlug] = useState("");
   const [file, setFile] = useState<FileName>("AGENTS.md");
   const [edit, setEdit] = useState<Edit | null>(null);
-  const [rule, setRule] = useState<CaptainAutomation | null>(null);
   const [failed, setFailed] = useState(false);
   const chat = initial ? board.conversation : null;
   const doc = chat?.instructions[file];
@@ -106,7 +103,10 @@ export function CaptainSettings({
       board.profiles.some(
         (p) => p.id !== profile.id && p.alias.toLowerCase() === profile.alias.toLowerCase(),
       ));
-  const skills = board.availableSkills[profile.role];
+  const availableSkills = new Set([
+    ...(board.availableSkills[profile.role] ?? []),
+    ...(board.skillCatalog ?? []).map((item) => item.name),
+  ]);
   const linkedByOther = new Map<string, string>();
   for (const candidate of board.profiles) {
     if (candidate.id !== profile.id && candidate.hermesProfile) {
@@ -141,13 +141,13 @@ export function CaptainSettings({
           !board.availableProfiles.includes(entry.profile))),
   );
   const profileDirty = creatingHermes || JSON.stringify(profile) !== JSON.stringify(baseline);
-  const contentDirty = !!rule || (!!edit && edit.original !== edit.text);
+  const contentDirty = !!edit && edit.original !== edit.text;
   const dirty = profileDirty || contentDirty;
   const tabs = [
     { id: "general", icon: Settings2Icon, title: gt`General` },
+    { id: "skills", icon: BookOpenIcon, title: gt`Skills` },
     { id: "agents", icon: CpuIcon, title: gt`Model & subagents` },
     { id: "instructions", icon: FileTextIcon, title: gt`Instructions` },
-    { id: "automations", icon: BotIcon, title: gt`Automations` },
     { id: "environment", icon: MonitorIcon, title: gt`Environment` },
   ] as const;
 
@@ -164,14 +164,9 @@ export function CaptainSettings({
   }
   async function changeTab(next: Tab) {
     if (next === tab || writing) return;
-    if (
-      (contentDirty || (profileDirty && (next === "instructions" || next === "automations"))) &&
-      !(await discard())
-    )
-      return;
-    if (next === "instructions" || next === "automations") setProfile(baseline);
+    if ((contentDirty || (profileDirty && next === "instructions")) && !(await discard())) return;
+    if (next === "instructions") setProfile(baseline);
     setEdit(null);
-    setRule(null);
     setFailed(false);
     setTab(next);
   }
@@ -216,8 +211,10 @@ export function CaptainSettings({
   async function remove() {
     if (
       (await requestConfirmDialog(
-        gt`Remove this Captain and stop its automations? Finish or cancel active assignments first.`,
-        { variant: "destructive" },
+        gt`Remove this Captain? Its Hermes profile and files stay on disk.`,
+        {
+          variant: "destructive",
+        },
       )) &&
       (await save({ action: "removeProfile", profileId: profile.id, revision: profile.revision }))
     ) {
@@ -246,7 +243,7 @@ export function CaptainSettings({
       setEdit(null);
   }
   const general = tab === "general";
-  const profileTab = general || tab === "agents" || tab === "environment";
+  const profileTab = general || tab === "skills" || tab === "agents" || tab === "environment";
   return (
     <Dialog
       open
@@ -262,7 +259,11 @@ export function CaptainSettings({
           <nav className="flex shrink-0 gap-0.5 overflow-x-auto bg-muted/60 p-2 pe-12 sm:w-48 sm:flex-col sm:pe-2">
             {tabs.map(
               ({ id, icon: Icon, title }) =>
-                (initial || id === "general" || id === "agents" || id === "environment") && (
+                (initial ||
+                  id === "general" ||
+                  id === "skills" ||
+                  id === "agents" ||
+                  id === "environment") && (
                   <button
                     key={id}
                     type="button"
@@ -410,13 +411,11 @@ export function CaptainSettings({
                                     : profile.hermesProfile
                                       ? board.availableProfileMeta?.[profile.hermesProfile]
                                           ?.title || profile.hermesProfile
-                                      : gt`None (advisory only)`}
+                                      : gt`None (unlinked)`}
                                 </SelectValue>
                               </SelectTrigger>
                               <SelectPopup>
-                                <SelectItem
-                                  value={HERMES_NONE}
-                                >{gt`None (advisory only)`}</SelectItem>
+                                <SelectItem value={HERMES_NONE}>{gt`None (unlinked)`}</SelectItem>
                                 {board.availableProfiles.map((slug) => {
                                   const owner = linkedByOther.get(slug.toLowerCase());
                                   const title = board.availableProfileMeta?.[slug]?.title;
@@ -487,7 +486,7 @@ export function CaptainSettings({
                         />
                       </label>
                       <div className="flex flex-wrap items-center justify-between gap-2 p-4">
-                        <span>{gt`Specialist role`}</span>
+                        <span>{gt`Specialty`}</span>
                         <div className="flex flex-wrap gap-1">
                           {teams.map((role) => (
                             <Button
@@ -497,8 +496,7 @@ export function CaptainSettings({
                               aria-pressed={role === profile.role}
                               disabled={writing}
                               onClick={() => {
-                                if (role !== profile.role)
-                                  setProfile({ ...profile, role, skills: [] });
+                                if (role !== profile.role) setProfile({ ...profile, role });
                               }}
                             >
                               {labels[role]}
@@ -520,6 +518,35 @@ export function CaptainSettings({
                   )}
                 </>
               )}
+              {tab === "skills" && (
+                <CaptainSkillsSettings
+                  profile={profile}
+                  board={board}
+                  writing={writing}
+                  isExisting={!!initial}
+                  profileDirty={profileDirty}
+                  onChange={setProfile}
+                  save={save}
+                  onSkillCreated={(skillName, attachedOnServer) => {
+                    if (attachedOnServer) {
+                      setBaseline((prev) => ({
+                        ...prev,
+                        skills: prev.skills.includes(skillName)
+                          ? prev.skills
+                          : [...prev.skills, skillName],
+                        revision: prev.revision + 1,
+                      }));
+                      setProfile((prev) => ({
+                        ...prev,
+                        skills: prev.skills.includes(skillName)
+                          ? prev.skills
+                          : [...prev.skills, skillName],
+                        revision: prev.revision + 1,
+                      }));
+                    }
+                  }}
+                />
+              )}
               {tab === "agents" && (
                 <CaptainModelSettings
                   environmentId={environmentId}
@@ -536,73 +563,37 @@ export function CaptainSettings({
                     <h3 className="text-sm font-medium">{gt`Where it runs`}</h3>
                     <dl className="divide-y rounded-xl border bg-card text-sm">
                       <div className="p-4">
-                        <dt>{gt`Project`}</dt>
+                        <dt>{gt`Hermes profile`}</dt>
                         <dd className="mt-1 font-mono text-xs wrap-anywhere text-muted-foreground">
                           {profile.hermesProfile
                             ? `~/.hermes/profiles/${profile.hermesProfile}`
-                            : (chat?.workspace ?? gt`Hermes scratch workspace`)}
+                            : gt`Not linked`}
                         </dd>
                       </div>
                       <div className="flex flex-wrap justify-between gap-2 p-4">
-                        <dt>{gt`Crew runs on`}</dt>
+                        <dt>{gt`Runtime`}</dt>
                         <dd className="flex flex-wrap items-center gap-3">
                           {gt`Hermes · WSL Ubuntu`}
                           <Gateway board={board} failed={false} />
                         </dd>
                       </div>
-                      <div className="p-4">
-                        <dt>{gt`Permissions`}</dt>
-                        <dd className="mt-1 text-xs leading-relaxed text-muted-foreground">{gt`Advisory only. Workers use Kanban to read briefs, ask questions and report findings. They cannot send, post, pay or merge.`}</dd>
-                      </div>
+                      {board.skillRepoPath && (
+                        <div className="p-4">
+                          <dt>{gt`Skill repository`}</dt>
+                          <dd className="mt-1 font-mono text-xs wrap-anywhere text-muted-foreground">
+                            {board.skillRepoPath}
+                          </dd>
+                        </div>
+                      )}
                     </dl>
                   </section>
-                  <fieldset className="space-y-2" disabled={writing}>
-                    <legend className="flex w-full justify-between text-sm font-medium">
-                      {gt`Skills`}
-                      <span className="text-xs text-muted-foreground">
-                        {profile.skills.length} / 6
-                      </span>
-                    </legend>
-                    <p className="text-xs text-muted-foreground">{gt`Selected skills guide new assignments. They grant no account access.`}</p>
-                    <div className="divide-y rounded-xl border bg-card">
-                      {[...new Set([...skills, ...profile.skills])].map((skill) => {
-                        const checked = profile.skills.includes(skill);
-                        return (
-                          <label
-                            key={skill}
-                            className="flex cursor-pointer items-center gap-3 px-4 py-2 text-sm hover:bg-muted/40"
-                          >
-                            <Checkbox
-                              disabled={writing || (!checked && profile.skills.length >= 6)}
-                              checked={checked}
-                              onCheckedChange={(on) =>
-                                setProfile({
-                                  ...profile,
-                                  skills: on
-                                    ? [...profile.skills, skill]
-                                    : profile.skills.filter((s) => s !== skill),
-                                })
-                              }
-                            />
-                            <span className="wrap-anywhere">{skill}</span>
-                            {!skills.includes(skill) && (
-                              <span className="text-xs text-muted-foreground">{gt`Unavailable`}</span>
-                            )}
-                          </label>
-                        );
-                      })}
-                    </div>
-                    {!skills.length && (
-                      <p className="text-sm text-muted-foreground">{gt`No compatible skills installed.`}</p>
-                    )}
-                  </fieldset>
                 </>
               )}
               {tab === "instructions" && doc && (
                 <>
                   <div>
                     <h2 className="text-xl font-semibold tracking-tight">{gt`Instructions`}</h2>
-                    <p className="mt-1 text-sm text-muted-foreground">{gt`What ${{ name: display }} and its crew follow, and what it keeps for itself`}</p>
+                    <p className="mt-1 text-sm text-muted-foreground">{gt`Notes and standing instructions for ${{ name: display }}`}</p>
                   </div>
                   <div className="flex min-h-80 flex-1 flex-col overflow-hidden rounded-xl border bg-card sm:flex-row">
                     <div className="flex shrink-0 gap-1 border-b p-2 sm:w-40 sm:flex-col sm:border-e sm:border-b-0">
@@ -664,18 +655,6 @@ export function CaptainSettings({
                   </div>
                 </>
               )}
-              {tab === "automations" && chat && (
-                <Automations
-                  environmentId={environmentId}
-                  chat={chat}
-                  online={board.online}
-                  rule={rule}
-                  setRule={setRule}
-                  save={save}
-                  writing={writing}
-                  onRun={onClose}
-                />
-              )}
             </div>
             {(failed || profileTab) && (
               <div className="flex shrink-0 items-center justify-end gap-4 border-t px-6 py-3">
@@ -694,7 +673,7 @@ export function CaptainSettings({
                       aliasInvalid ||
                       hermesCreateInvalid ||
                       hermesLinkUnavailable ||
-                      profile.skills.some((s) => !skills.includes(s)) ||
+                      profile.skills.some((s) => !availableSkills.has(s)) ||
                       subagentUnavailable ||
                       !profileDirty ||
                       (!initial && board.profiles.length >= 16)

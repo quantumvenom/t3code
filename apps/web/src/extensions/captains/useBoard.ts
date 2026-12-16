@@ -6,9 +6,7 @@ import type {
   EnvironmentId,
 } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
-import { useGT } from "gt-react";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
-import { toastManager } from "../../components/ui/toast";
 import { randomUUID } from "../../lib/utils";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { requestCaptains } from "./commands";
@@ -80,7 +78,6 @@ function createDraft(text: string) {
   return { text, requestId: () => (id ??= randomUUID()) };
 }
 
-// Profile IDs and assignment UUIDs have disjoint formats. Keep only nonempty drafts.
 const drafts = Atom.family((_id: EnvironmentId) =>
   Atom.make<ReadonlyMap<string, ReturnType<typeof createDraft>>>(new Map()).pipe(Atom.keepAlive),
 );
@@ -106,23 +103,11 @@ export function useBoard(
   poll: boolean,
   profileId?: string,
 ) {
-  const gt = useGT();
   const summary = useAtomValue(summaries(environmentId));
   const [snapshot, setSnapshot] = useState<CaptainBoard | null>(null);
   const board = profileId ? (snapshot ?? summary?.board ?? null) : (summary?.board ?? null);
-  const editing = useAtomValue(
-    drafts(environmentId),
-    (values) =>
-      !!profileId &&
-      (values.has(profileId) ||
-        values.has(`${profileId}:crew`) ||
-        !!snapshot?.conversation?.entries.some(
-          (entry) => entry.status === "blocked" && values.has(entry.id),
-        )),
-  );
   const [writing, setWriting] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [before, setBefore] = useState<string>();
   const sequence = useRef(0);
   const busy = useRef<"read" | "write" | null>(null);
   const checked = useRef(0);
@@ -137,12 +122,14 @@ export function useBoard(
   );
 
   async function request(input: CaptainRequest, preempt = false) {
-    const read = input.action === "list";
+    const isPoll = input.action === "pollChat";
+    const isChatControl = input.action === "sendChat" || input.action === "stopChat";
+    const read = input.action === "list" || isPoll;
     if (busy.current === "write" || (busy.current && read && !preempt)) return false;
     const version = nextVersion(environmentId);
     sequence.current = version;
     busy.current = read ? "read" : "write";
-    if (!read) setWriting(true);
+    if (!read && !isChatControl) setWriting(true);
     const next = await requestCaptains(environmentId, input).catch(() => null);
     if (version !== sequence.current) {
       if (!read && next) {
@@ -154,25 +141,17 @@ export function useBoard(
           });
           writeCachedProfiles(environmentId, next.profiles);
         }
-        notifyCommittedWrite(environmentId);
+        if (!isChatControl) notifyCommittedWrite(environmentId);
       }
       return !read && !!next;
     }
     busy.current = null;
-    setWriting(false);
+    if (!read && !isChatControl) setWriting(false);
     setFailed(!next);
     if (!next) return false;
     checked.current = Date.now();
     if (profileId) {
       setSnapshot(next);
-      setBefore(input.action === "list" ? input.before : undefined);
-    }
-    if (next.timerCleanupFailed) {
-      toastManager.add({
-        type: "warning",
-        title: gt`Couldn’t confirm the Ubuntu timer stopped.`,
-        description: gt`Your changes were saved. Check t3-captains.timer in Ubuntu or retry from Automations.`,
-      });
     }
     const shared = summaries(environmentId);
     if (version < (appAtomRegistry.get(shared)?.version ?? 0)) return true;
@@ -183,74 +162,44 @@ export function useBoard(
       });
       writeCachedProfiles(environmentId, next.profiles);
     }
-    if (read && board && !document.hidden) {
-      const changed = next.jobs.find(
-        (job) =>
-          (!profileId || job.profileId === profileId) &&
-          (job.status === "done" || job.status === "blocked") &&
-          board.jobs.some((old) => old.id === job.id && old.status !== job.status),
-      );
-      const owner = next.profiles.find((p) => p.id === changed?.profileId);
-      if (owner?.notifications && changed)
-        toastManager.add({
-          type: "info",
-          title: owner.name,
-          description: changed.status === "done" ? gt`Completed` : gt`Needs input`,
-        });
-    }
     return true;
   }
-  function refresh(cursor?: string, preempt = false) {
+
+  function refresh(preempt = false) {
     return request(
       {
         action: "list",
         ...(profileId ? { profileId } : {}),
-        ...(cursor ? { before: cursor } : {}),
       },
       preempt,
     );
   }
-  const active =
-    !!board?.online &&
-    board.jobs.some(
-      (job) =>
-        (!profileId || profileId === job.profileId) &&
-        ["ready", "running", "todo", "review", "scheduled"].includes(job.status),
-    );
-  const shouldPoll = visible && poll && !editing && !failed && !writing && active;
-  const reload = useEffectEvent((force: boolean) => {
+
+  const chatStreaming = !!profileId && board?.conversation?.activeTurn?.status === "running";
+  const pollStream = useEffectEvent(() => {
+    if (!profileId || document.hidden || !visible || failed || writing) return;
+    void request({ action: "pollChat", profileId });
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- poll live Hermes chat stream deltas while a turn is running.
+  useEffect(() => {
+    if (!visible || !poll || !chatStreaming || failed || writing) return;
+    const timer = window.setInterval(() => pollStream(), 350);
+    return () => window.clearInterval(timer);
+  }, [visible, poll, chatStreaming, failed, writing]);
+
+  const reload = useEffectEvent(() => {
     if (
       !document.hidden &&
       visible &&
-      (!force || shouldPoll) &&
-      (force || failed || !checked.current || Date.now() - checked.current >= 15000)
+      (failed || !checked.current || Date.now() - checked.current >= 15000)
     )
-      void refresh(before);
+      void refresh();
   });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- read on explicit expansion or view mount, and own one interval only for visible work.
-  useEffect(() => {
-    if (!visible || (!shouldPoll && !document.hidden)) return;
-    let timer: number | undefined;
-    function stop() {
-      if (timer !== undefined) window.clearInterval(timer);
-      timer = undefined;
-    }
-    function sync() {
-      stop();
-      if (document.hidden) return;
-      if (shouldPoll || !checked.current) reload(shouldPoll);
-      if (shouldPoll) timer = window.setInterval(() => reload(true), 10000);
-    }
-    if (!document.hidden && shouldPoll) timer = window.setInterval(() => reload(true), 10000);
-    document.addEventListener("visibilitychange", sync);
-    return () => {
-      stop();
-      document.removeEventListener("visibilitychange", sync);
-    };
-  }, [visible, shouldPoll]);
+
   const onCommittedWrite = useEffectEvent(() => {
     checked.current = 0;
-    if (visible && !document.hidden && busy.current !== "write") void refresh(before, true);
+    if (visible && !document.hidden && busy.current !== "write") void refresh(true);
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribe to committed cross-mount writes so visible views refresh immediately and hidden views refresh on reveal.
   useEffect(() => {
@@ -263,8 +212,9 @@ export function useBoard(
       if (listeners.size === 0) writeListeners.delete(environmentId);
     };
   }, [environmentId]);
+
   const retryUnavailable = useEffectEvent(() => {
-    if (!document.hidden && visible && failed && !writing) void refresh(before);
+    if (!document.hidden && visible && failed && !writing) void refresh();
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- briefly auto-recover from cold WSL startup failures while visible.
   useEffect(() => {
@@ -295,10 +245,12 @@ export function useBoard(
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [failed, visible, writing]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opening the surface is distinct from an active job starting or finishing.
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- load board snapshot when the Captains view becomes visible.
   useEffect(() => {
-    if (visible) reload(false);
+    if (visible) reload();
   }, [visible]);
-  return { board, request, refresh, writing, failed, before };
+
+  return { board, request, refresh, writing, failed };
 }
 export type BoardRequest = ReturnType<typeof useBoard>["request"];

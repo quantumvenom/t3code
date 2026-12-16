@@ -70,7 +70,7 @@ const profile = Schema.Struct({
       Schema.isPattern(/^data:image\/(?:jpeg|webp);base64,[a-zA-Z0-9+/]+=*$/),
     ),
   ),
-  skills: Schema.Array(skill).check(Schema.isMaxLength(6)),
+  skills: Schema.Array(skill).check(Schema.isMaxLength(32)),
   defaultModel: captainModel.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_CAPTAIN_MODEL)),
   ),
@@ -162,6 +162,47 @@ const deck = Schema.Struct({
   version: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
 });
 export type CaptainDeck = typeof deck.Type;
+const skillCatalogEntry = Schema.Struct({
+  name: skill,
+  description: Schema.String.check(Schema.isMaxLength(320)),
+  source: Schema.Literals(["repo", "hermes", "profile"]),
+});
+export type CaptainSkillEntry = typeof skillCatalogEntry.Type;
+const hermesSessionSummary = Schema.Struct({
+  id: chatThreadId,
+  title: Schema.String.check(Schema.isMaxLength(160)),
+  startedAt: Schema.Number,
+  lastActivityAt: Schema.Number,
+  messageCount: Schema.Int,
+  model: Schema.NullOr(Schema.String.check(Schema.isMaxLength(128))),
+});
+export type CaptainHermesSession = typeof hermesSessionSummary.Type;
+const hermesChatMessage = Schema.Struct({
+  id: Schema.String.check(Schema.isMaxLength(128)),
+  role: Schema.Literals(["user", "assistant"]),
+  content: Schema.String.check(Schema.isMaxLength(32000)),
+  timestamp: Schema.Number,
+});
+export type CaptainHermesMessage = typeof hermesChatMessage.Type;
+const hermesToolCall = Schema.Struct({
+  id: Schema.String.check(Schema.isMaxLength(128)),
+  name: Schema.String.check(Schema.isMaxLength(128)),
+  status: Schema.Literals(["running", "done", "error"]),
+  durationMs: Schema.optionalKey(Schema.Int),
+});
+export type CaptainHermesToolCall = typeof hermesToolCall.Type;
+const hermesActiveTurn = Schema.Struct({
+  turnId: jobId,
+  profileId: workerId,
+  sessionId: Schema.NullOr(chatThreadId),
+  userMessage: Schema.String.check(Schema.isMaxLength(6000)),
+  text: Schema.String.check(Schema.isMaxLength(32000)),
+  tools: Schema.Array(hermesToolCall).check(Schema.isMaxLength(40)),
+  status: Schema.Literals(["running", "done", "error"]),
+  error: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(1000))),
+  startedAt: Schema.Number,
+});
+export type CaptainHermesTurn = typeof hermesActiveTurn.Type;
 const saved = { profileId: workerId, revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) };
 const request = Schema.Union([
   Schema.Struct({
@@ -187,6 +228,40 @@ const request = Schema.Union([
     action: Schema.Literal("setChatThread"),
     profileId: workerId,
     threadId: Schema.NullOr(chatThreadId),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("setHermesSession"),
+    profileId: workerId,
+    sessionId: Schema.NullOr(chatThreadId),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("sendChat"),
+    profileId: workerId,
+    message: brief,
+    sessionId: Schema.optionalKey(Schema.NullOr(chatThreadId)),
+    model: Schema.optionalKey(modelId),
+    provider: Schema.optionalKey(modelProvider),
+    effort: Schema.optionalKey(modelEffort),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("pollChat"),
+    profileId: workerId,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("stopChat"),
+    profileId: workerId,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("createSkill"),
+    profileId: Schema.optionalKey(workerId),
+    name: skill,
+    description: Schema.String.check(Schema.isMaxLength(320)),
+    body: Schema.String.check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(12000),
+      Schema.isPattern(/\S/),
+    ),
+    attachToProfile: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.Struct({ action: Schema.Literal("saveAutomation"), profileId: workerId, automation }),
   Schema.Struct({ action: Schema.Literal("deleteAutomation"), ...saved, automationId: jobId }),
@@ -255,6 +330,14 @@ const conversation = Schema.Struct({
   workspace: Schema.String.check(Schema.isMaxLength(4096)),
   instructions: Schema.Struct({ "AGENTS.md": instruction, "CREW.md": instruction }),
   chatThreadId: Schema.optionalKey(Schema.NullOr(chatThreadId)),
+  hermesSessionId: Schema.optionalKey(Schema.NullOr(chatThreadId)),
+  hermesSessions: Schema.optionalKey(
+    Schema.Array(hermesSessionSummary).check(Schema.isMaxLength(30)),
+  ),
+  hermesMessages: Schema.optionalKey(
+    Schema.Array(hermesChatMessage).check(Schema.isMaxLength(200)),
+  ),
+  activeTurn: Schema.optionalKey(Schema.NullOr(hermesActiveTurn)),
   deck: Schema.optionalKey(Schema.NullOr(deck)),
   automations: Schema.Array(automation).check(Schema.isMaxLength(12)),
   entries: Schema.Array(
@@ -276,10 +359,16 @@ export const CaptainBoard = Schema.Struct({
   timerCleanupFailed: Schema.optionalKey(Schema.Literal(true)),
   profiles: Schema.Array(profile).check(Schema.isMaxLength(16)),
   availableSkills: Schema.Struct({
-    accounting: Schema.Array(skill).check(Schema.isMaxLength(32)),
-    procurement: Schema.Array(skill).check(Schema.isMaxLength(32)),
-    maintenance: Schema.Array(skill).check(Schema.isMaxLength(32)),
+    accounting: Schema.Array(skill).check(Schema.isMaxLength(256)),
+    procurement: Schema.Array(skill).check(Schema.isMaxLength(256)),
+    maintenance: Schema.Array(skill).check(Schema.isMaxLength(256)),
   }),
+  skillCatalog: Schema.Array(skillCatalogEntry)
+    .check(Schema.isMaxLength(256))
+    .pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  skillRepoPath: Schema.NullOr(Schema.String.check(Schema.isMaxLength(512))).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
   availableProfiles: Schema.Array(hermesProfileName)
     .check(Schema.isMaxLength(64))
     .pipe(Schema.withDecodingDefault(Effect.succeed([]))),

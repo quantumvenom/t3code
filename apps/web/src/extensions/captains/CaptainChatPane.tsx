@@ -1,74 +1,108 @@
-import { useAtomValue } from "@effect/atom-react";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import {
-  DEFAULT_RUNTIME_MODE,
-  ThreadId,
-  type CaptainBoard,
-  type CaptainConversation,
-  type CaptainProfile,
-  type EnvironmentId,
-  type ModelSelection,
+import type {
+  CaptainBoard,
+  CaptainConversation,
+  CaptainHermesMessage,
+  CaptainHermesToolCall,
+  CaptainProfile,
+  EnvironmentId,
 } from "@t3tools/contracts";
-import { createModelSelection } from "@t3tools/shared/model";
-import { useNavigate } from "@tanstack/react-router";
 import { part, plural, useGT } from "gt-react";
-import { ArrowUpIcon, FolderIcon } from "lucide-react";
-import { lazy, Suspense, useState, type ReactNode } from "react";
-import { sortScopedProjectsForSidebar } from "../../components/Sidebar.logic";
-import { BackgroundThreadContext } from "../../components/chat/backgroundThread";
-import { ProviderModelPicker } from "../../components/chat/ProviderModelPicker";
-import { TraitsPicker } from "../../components/chat/TraitsPicker";
-import { Button } from "../../components/ui/button";
-import { ComposerHandleContext } from "../../composerHandleContext";
-import { useEnvironmentSettings } from "../../hooks/useSettings";
-import type { SideChatParentPanel } from "../../lib/sideChatPane";
-import { newMessageId, newThreadId } from "../../lib/utils";
-import { useProjects, useQuietThreadShell, useVisibleThreadShells } from "../../state/entities";
-import { serverEnvironment } from "../../state/server";
-import { threadEnvironment } from "../../state/threads";
-import { useOrchestrationCommand } from "../../state/use-orchestration-command";
-import { buildThreadRouteParams } from "../../threadRoutes";
-import { DEFAULT_INTERACTION_MODE } from "../../types";
-import { ModelDisplay } from "../modelDisplay";
 import {
-  buildCaptainModelCatalog,
-  findReasoningDescriptor,
-  pickEffortForEntryModel,
-  resolveCaptainModelSelection,
-} from "./captainModels";
+  AlertCircleIcon,
+  ArrowUpIcon,
+  BookOpenIcon,
+  BotIcon,
+  CheckCircle2Icon,
+  CircleDotIcon,
+  SquareIcon,
+  WrenchIcon,
+} from "lucide-react";
+import { lazy, Suspense, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Button } from "../../components/ui/button";
+import { cn } from "../../lib/utils";
+import { DeckNotice, stripDeckBlocks } from "./Deck";
 import { Gateway, Picture } from "./Profiles";
 import { useDraft, type BoardRequest } from "./useBoard";
 
-const ChatView = lazy(() => import("../../components/ChatView"));
+const ChatMarkdown = lazy(() => import("../../components/ChatMarkdown"));
 
-const chatThreadStoragePrefix = "t3-captains-chat-thread:";
-
-export function readStoredCaptainThreadId(
-  environmentId: EnvironmentId,
-  profileId: string,
-): ThreadId | null {
-  if (typeof localStorage === "undefined") return null;
-  try {
-    const raw = localStorage.getItem(`${chatThreadStoragePrefix}${environmentId}:${profileId}`);
-    return raw && /^[a-zA-Z0-9:_-]{1,128}$/.test(raw) ? ThreadId.make(raw) : null;
-  } catch {
-    return null;
-  }
+function AssistantMessageBody({
+  text,
+  workspace,
+  environmentId,
+  deckTitle,
+  onOpenDeck,
+  isStreaming = false,
+  streamingId,
+}: {
+  text: string;
+  workspace?: string | undefined;
+  environmentId: EnvironmentId;
+  deckTitle?: string | undefined;
+  onOpenDeck: () => void;
+  isStreaming?: boolean;
+  streamingId?: string | undefined;
+}) {
+  const parsed = stripDeckBlocks(text);
+  return (
+    <div className="min-w-0 flex-1 space-y-2">
+      {parsed.text && (
+        <Suspense
+          fallback={
+            <p className="text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere">
+              {parsed.text}
+            </p>
+          }
+        >
+          <ChatMarkdown
+            text={parsed.text}
+            cwd={workspace}
+            environmentId={environmentId}
+            isStreaming={isStreaming}
+            streamingId={streamingId}
+          />
+        </Suspense>
+      )}
+      {parsed.hasDeck && <DeckNotice title={deckTitle} onOpen={onOpenDeck} />}
+    </div>
+  );
 }
 
-export function writeStoredCaptainThreadId(
-  environmentId: EnvironmentId,
-  profileId: string,
-  threadId: ThreadId | null,
-): void {
-  if (typeof localStorage === "undefined") return;
-  try {
-    const key = `${chatThreadStoragePrefix}${environmentId}:${profileId}`;
-    if (threadId) localStorage.setItem(key, threadId);
-    else localStorage.removeItem(key);
-  } catch {
-    // Ignore storage quota or privacy-mode failures.
-  }
+function ToolCallList({ tools }: { tools: readonly CaptainHermesToolCall[] }) {
+  const gt = useGT();
+  if (!tools.length) return null;
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {tools.map((tool) => (
+        <span
+          key={tool.id}
+          className={cn(
+            "inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-2xs",
+            tool.status === "error"
+              ? "border-destructive/40 bg-destructive/10 text-destructive"
+              : tool.status === "done"
+                ? "border-border bg-muted/50 text-muted-foreground"
+                : "border-info/40 bg-info/10 text-info",
+          )}
+        >
+          {tool.status === "done" ? (
+            <CheckCircle2Icon className="size-3 shrink-0 text-success" />
+          ) : tool.status === "error" ? (
+            <AlertCircleIcon className="size-3 shrink-0" />
+          ) : (
+            <CircleDotIcon className="size-3 shrink-0" />
+          )}
+          <WrenchIcon className="size-2.5 shrink-0 opacity-70" />
+          <span className="max-w-48 truncate">{tool.name}</span>
+          {tool.durationMs !== undefined ? (
+            <span className="opacity-70">{(tool.durationMs / 1000).toFixed(1)}s</span>
+          ) : tool.status === "running" ? (
+            <span className="opacity-70">{gt`running`}</span>
+          ) : null}
+        </span>
+      ))}
+    </div>
+  );
 }
 
 export function CaptainChatPane({
@@ -78,9 +112,8 @@ export function CaptainChatPane({
   chat,
   failed,
   writing,
-  activeThreadId,
-  onBindThread,
   request,
+  onOpenDeck,
   heroControls,
 }: {
   environmentId: EnvironmentId;
@@ -89,96 +122,36 @@ export function CaptainChatPane({
   chat: CaptainConversation | null;
   failed: boolean;
   writing: boolean;
-  activeThreadId: ThreadId | null;
-  onBindThread: (threadId: ThreadId | null) => Promise<void>;
   request: BoardRequest;
+  onOpenDeck: () => void;
   heroControls: ReactNode;
 }) {
   const gt = useGT();
-  const navigate = useNavigate();
-  const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? [];
-  const settings = useEnvironmentSettings(environmentId);
-  const projects = useProjects();
-  const visibleThreads = useVisibleThreadShells();
-  const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
-    reportFailure: false,
-  });
-
-  const localProjects = projects.filter(
-    (project) => project.environmentId === environmentId && project.archivedAt == null,
-  );
-  const targetProject =
-    sortScopedProjectsForSidebar(localProjects, visibleThreads, "updated_at")[0] ?? null;
-
-  const activeThreadRef = activeThreadId ? scopeThreadRef(environmentId, activeThreadId) : null;
-  const activeShell = useQuietThreadShell(activeThreadRef);
-
-  const defaultSelection = resolveCaptainModelSelection(
-    profile.defaultModel,
-    providers,
-    settings,
-    targetProject?.id ?? null,
-  );
-  const defaultSig = JSON.stringify(profile.defaultModel);
-  const [pickedState, setPickedState] = useState<{
-    defaultSig: string;
-    selection: ModelSelection;
-  } | null>(null);
-  const pickedSelection = pickedState?.defaultSig === defaultSig ? pickedState.selection : null;
-  const setPickedSelection = (selection: ModelSelection) =>
-    setPickedState({ defaultSig, selection });
-  const selectedModel = pickedSelection ?? defaultSelection;
-  const pinned = selectedModel
-    ? new Map([[selectedModel.instanceId, selectedModel.model]])
-    : undefined;
-  const { entries, modelOptionsByInstance } = buildCaptainModelCatalog(
-    providers,
-    settings,
-    targetProject?.id ?? null,
-    pinned,
-  );
-  const selectedEntry = selectedModel
-    ? entries.find((entry) => entry.instanceId === selectedModel.instanceId)
-    : undefined;
-  const hasTraits =
-    !!selectedEntry &&
-    !!selectedModel &&
-    !!findReasoningDescriptor(selectedEntry, selectedModel.model);
-
   const { draft, change, confirm } = useDraft(environmentId, profile.id);
-  const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState<string | null>(null);
   const [savedInstruction, setSavedInstruction] = useState<string | null>(null);
+  const [sendError, setSendError] = useState<string | null>(null);
 
-  if (activeThreadRef && activeShell !== null) {
-    const openFull = () =>
-      void navigate({
-        to: "/$environmentId/$threadId",
-        params: buildThreadRouteParams(activeThreadRef),
-      });
-    const panel: SideChatParentPanel = {
-      hostRef: activeThreadRef,
-      openToolDiff: openFull,
-      runShellCommand: openFull,
-    };
-    return (
-      <div data-side-chat-pane className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <BackgroundThreadContext value>
-          <ComposerHandleContext value={null}>
-            <Suspense fallback={<div className="flex-1" aria-busy="true" />}>
-              <ChatView
-                key={activeThreadRef.threadId}
-                environmentId={activeThreadRef.environmentId}
-                threadId={activeThreadRef.threadId}
-                routeKind="server"
-                embedded={panel}
-              />
-            </Suspense>
-          </ComposerHandleContext>
-        </BackgroundThreadContext>
-      </div>
-    );
-  }
+  const messages: readonly CaptainHermesMessage[] = chat?.hermesMessages ?? [];
+  const activeTurn = chat?.activeTurn ?? null;
+  const isRunning = activeTurn?.status === "running";
+  const deckTitle = chat?.deck?.title;
+  const workspace = chat?.workspace;
+
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const pinnedRef = useRef(true);
+  const lastSignal = `${messages.length}:${activeTurn?.turnId ?? ""}:${activeTurn?.text.length ?? 0}:${activeTurn?.tools.length ?? 0}`;
+
+  const prevSignalRef = useRef("");
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep chat scrolled to the newest message while pinned near bottom.
+  useLayoutEffect(() => {
+    if (prevSignalRef.current === lastSignal) return;
+    prevSignalRef.current = lastSignal;
+    const node = viewportRef.current;
+    if (node && pinnedRef.current) {
+      node.scrollTop = node.scrollHeight;
+    }
+  }, [lastSignal]);
 
   const value = draft?.text.trim() ?? "";
   const command = /^\/(agents|crew)(?:\.md)?(?:\s+|$)/i.exec(value);
@@ -188,7 +161,8 @@ export function CaptainChatPane({
   const instructionText = instruction?.text ? instruction.text + "\n\n" + addition : addition;
   const canSendInstruction =
     !!command && !!instruction && !!addition && instructionText.length <= 8000 && !writing;
-  const canSendChat = !command && !!value && !!targetProject && !!selectedModel && !sending;
+  const hasHermesBot = !!profile.hermesProfile;
+  const canSendChat = !command && !!value && hasHermesBot && !isRunning && !writing;
   const enabled = command ? canSendInstruction : canSendChat;
 
   async function send() {
@@ -207,112 +181,145 @@ export function CaptainChatPane({
       }
       return;
     }
-    if (!targetProject || !selectedModel) return;
-    setSending(true);
     setSendError(null);
-    const threadId = newThreadId();
-    const messageId = newMessageId();
-    const createdAt = new Date().toISOString();
-    try {
-      await onBindThread(threadId);
-      const result = await startThreadTurn({
-        environmentId,
-        input: {
-          threadId,
-          message: {
-            messageId,
-            role: "user",
-            text: value,
-            attachments: [],
-          },
-          modelSelection: selectedModel,
-          titleSeed: value.slice(0, 96),
-          runtimeMode: settings.defaultRuntimeMode ?? DEFAULT_RUNTIME_MODE,
-          interactionMode: DEFAULT_INTERACTION_MODE,
-          bootstrap: {
-            createThread: {
-              projectId: targetProject.id,
-              title: profile.name,
-              modelSelection: selectedModel,
-              runtimeMode: settings.defaultRuntimeMode ?? DEFAULT_RUNTIME_MODE,
-              interactionMode: DEFAULT_INTERACTION_MODE,
-              branch: null,
-              worktreePath: null,
-              createdAt,
-            },
-          },
-        },
-      });
-      if (result._tag === "Success") {
-        confirm();
-      } else {
-        await onBindThread(null);
-        setSendError(
-          gt`Couldn’t start a chat with this Captain. Check your selected model and try again.`,
-        );
-      }
-    } catch {
-      await onBindThread(null);
-      setSendError(
-        gt`Couldn’t start a chat with this Captain. Check your selected model and try again.`,
-      );
-    } finally {
-      setSending(false);
+    const ok = await request({
+      action: "sendChat",
+      profileId: profile.id,
+      message: value,
+    });
+    if (ok) {
+      confirm();
+    } else {
+      setSendError(gt`Couldn’t reach this Hermes bot. Check WSL and try again.`);
     }
   }
 
-  const workspace = chat?.workspace;
-  const subagentCount = profile.authorizedSubagents.length;
+  async function stop() {
+    await request({ action: "stopChat", profileId: profile.id });
+  }
+
+  const showConversation = messages.length > 0 || !!activeTurn;
+  const lastPersisted = messages.at(-1);
+  const showOptimisticUser =
+    !!activeTurn &&
+    !(
+      lastPersisted?.role === "user" &&
+      lastPersisted.content.trim() === activeTurn.userMessage.trim()
+    );
   const placeholder = gt`Message ${{ name: profile.name }}`;
+  const skillCount = profile.skills.length;
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div className="scrollbar-gutter-both flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-5 py-8">
-        <div className="flex max-w-xl flex-col items-center gap-3 text-center">
-          <Picture profile={profile} large />
-          <div className="max-w-full space-y-1">
-            <h1 className="text-xl font-semibold tracking-tight wrap-anywhere">{profile.name}</h1>
-            {profile.alias && <p className="text-xs text-muted-foreground">@{profile.alias}</p>}
-            {profile.description && (
-              <p className="max-w-md text-sm wrap-anywhere text-muted-foreground">
-                {profile.description}
-              </p>
-            )}
-          </div>
-          <div className="flex max-w-full flex-wrap items-center justify-center gap-2 text-xs text-muted-foreground">
-            <span className="inline-flex max-w-52 items-center gap-1 rounded-md bg-muted/60 px-2 py-1">
-              <FolderIcon className="size-3.5 shrink-0" />
-              <span className="truncate">
-                {targetProject?.title ?? workspace?.split("/").slice(-2).join("/") ?? gt`Project`}
-              </span>
-            </span>
-            <span className="inline-flex items-center rounded-md bg-muted/60 px-2 py-1">
-              <ModelDisplay
-                model={selectedModel?.model ?? profile.defaultModel.model}
-                providerInstanceId={
-                  selectedModel?.instanceId ?? (profile.defaultModel.provider || undefined)
-                }
-                options={selectedModel?.options}
-                effort={selectedModel ? undefined : profile.defaultModel.effort || undefined}
-                providers={providers}
-              />
-            </span>
-            {subagentCount > 0 && (
-              <span className="rounded-md bg-muted/60 px-2 py-1">
+      {!showConversation ? (
+        <div className="scrollbar-gutter-both flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-5 py-8">
+          <div className="flex max-w-xl flex-col items-center gap-3 text-center">
+            <Picture profile={profile} large />
+            <div className="max-w-full space-y-1">
+              <h1 className="text-xl font-semibold tracking-tight wrap-anywhere">{profile.name}</h1>
+              {profile.alias && <p className="text-xs text-muted-foreground">@{profile.alias}</p>}
+              {profile.description && (
+                <p className="max-w-md text-sm wrap-anywhere text-muted-foreground">
+                  {profile.description}
+                </p>
+              )}
+            </div>
+            <div className="flex max-w-full flex-wrap items-center justify-center gap-2 text-xs text-muted-foreground">
+              {profile.hermesProfile && (
+                <span className="inline-flex max-w-52 items-center gap-1 rounded-md bg-muted/60 px-2 py-1 font-mono">
+                  <BotIcon className="size-3.5 shrink-0" />
+                  <span className="truncate">{profile.hermesProfile}</span>
+                </span>
+              )}
+              <span className="inline-flex items-center gap-1 rounded-md bg-muted/60 px-2 py-1">
+                <BookOpenIcon className="size-3.5 shrink-0" />
                 {gt`${plural(
-                  { count: subagentCount },
+                  { count: skillCount },
                   {
-                    one: part`${{ count: subagentCount }} subagent`,
-                    other: part`${{ count: subagentCount }} subagents`,
+                    one: part`${{ count: skillCount }} skill`,
+                    other: part`${{ count: skillCount }} skills`,
                   },
                 )}`}
               </span>
-            )}
-            <Gateway board={board} failed={failed} />
+              <Gateway board={board} failed={failed} />
+            </div>
+            {heroControls}
           </div>
-          {heroControls}
         </div>
-      </div>
+      ) : (
+        <div
+          ref={viewportRef}
+          onScroll={(event) => {
+            const node = event.currentTarget;
+            pinnedRef.current = node.scrollHeight - node.scrollTop - node.clientHeight < 64;
+          }}
+          className="scrollbar-gutter-both flex min-h-0 flex-1 flex-col overflow-y-auto px-4 py-6"
+        >
+          <div className="mx-auto flex w-full max-w-3xl flex-col gap-5">
+            {messages.map((msg) =>
+              msg.role === "user" ? (
+                <div key={msg.id} className="flex justify-end">
+                  <div className="max-w-[82%] rounded-2xl bg-muted px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere">
+                    {msg.content}
+                  </div>
+                </div>
+              ) : (
+                <div key={msg.id} className="flex items-start gap-3">
+                  <Picture profile={profile} size="sm" />
+                  <AssistantMessageBody
+                    text={msg.content}
+                    workspace={workspace}
+                    environmentId={environmentId}
+                    deckTitle={deckTitle}
+                    onOpenDeck={onOpenDeck}
+                  />
+                </div>
+              ),
+            )}
+
+            {activeTurn && (
+              <>
+                {showOptimisticUser && (
+                  <div className="flex justify-end">
+                    <div className="max-w-[82%] rounded-2xl bg-muted px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere">
+                      {activeTurn.userMessage}
+                    </div>
+                  </div>
+                )}
+                <div className="flex items-start gap-3">
+                  <Picture profile={profile} size="sm" />
+                  <div className="min-w-0 flex-1 space-y-2.5">
+                    <ToolCallList tools={activeTurn.tools} />
+                    {activeTurn.text ? (
+                      <AssistantMessageBody
+                        text={activeTurn.text}
+                        workspace={workspace}
+                        environmentId={environmentId}
+                        deckTitle={deckTitle}
+                        onOpenDeck={onOpenDeck}
+                        isStreaming={isRunning}
+                        streamingId={activeTurn.turnId}
+                      />
+                    ) : isRunning ? (
+                      <p className="text-sm text-muted-foreground" role="status">
+                        {gt`Thinking…`}
+                      </p>
+                    ) : null}
+                    {activeTurn.status === "error" && activeTurn.error && (
+                      <p
+                        role="alert"
+                        className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                      >
+                        {activeTurn.error}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
 
       <div className="mx-auto w-full max-w-3xl shrink-0 px-4 pt-2 pb-5">
         {savedInstruction && (
@@ -332,9 +339,9 @@ export function CaptainChatPane({
               : gt`Append these instructions to ${{ file }}`}
           </p>
         )}
-        {!targetProject && (
+        {!hasHermesBot && (
           <p className="pb-2 text-center text-xs text-muted-foreground" role="status">
-            {gt`Add a project in T3 Code to chat with this Captain.`}
+            {gt`Link a Hermes bot profile in Settings to chat directly.`}
           </p>
         )}
         <div className="rounded-2xl border bg-card p-2 shadow-sm focus-within:border-ring">
@@ -344,7 +351,7 @@ export function CaptainChatPane({
             placeholder={placeholder}
             maxLength={6000}
             value={draft?.text ?? ""}
-            disabled={sending || writing}
+            disabled={writing}
             className="field-sizing-content max-h-48 min-h-10 w-full resize-none px-2 py-1.5 text-sm outline-none placeholder:text-muted-foreground"
             onChange={(e) => {
               setSavedInstruction(null);
@@ -354,73 +361,39 @@ export function CaptainChatPane({
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
-                void send();
+                if (!isRunning) void send();
               }
             }}
           />
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5">
-            <div className="flex min-w-0 flex-wrap items-center gap-1">
-              {selectedModel && entries.length > 0 && (
-                <>
-                  <ProviderModelPicker
-                    environmentId={environmentId}
-                    activeInstanceId={selectedModel.instanceId}
-                    model={selectedModel.model}
-                    lockedProvider={null}
-                    instanceEntries={entries}
-                    modelOptionsByInstance={modelOptionsByInstance}
-                    disabled={sending}
-                    onInstanceModelChange={(instanceId, model) => {
-                      const nextEntry = entries.find((entry) => entry.instanceId === instanceId);
-                      const descriptor = findReasoningDescriptor(nextEntry, model);
-                      const effort = pickEffortForEntryModel(
-                        nextEntry,
-                        model,
-                        profile.defaultModel.effort || "low",
-                      );
-                      setPickedSelection(
-                        createModelSelection(
-                          instanceId,
-                          model,
-                          descriptor && effort ? [{ id: descriptor.id, value: effort }] : [],
-                        ),
-                      );
-                    }}
-                  />
-                  {hasTraits && selectedEntry && (
-                    <TraitsPicker
-                      provider={selectedEntry.driverKind}
-                      models={selectedEntry.models}
-                      model={selectedModel.model}
-                      modelOptions={selectedModel.options ?? []}
-                      allowPromptInjectedEffort={false}
-                      disabled={sending}
-                      onModelOptionsChange={(options) => {
-                        setPickedSelection(
-                          createModelSelection(
-                            selectedModel.instanceId,
-                            selectedModel.model,
-                            options,
-                          ),
-                        );
-                      }}
-                    />
-                  )}
-                </>
-              )}
-            </div>
-            <Button
-              size="icon-sm"
-              disabled={!enabled}
-              aria-label={command ? gt`Save instructions` : gt`Send message`}
-              onClick={() => void send()}
-            >
-              <ArrowUpIcon />
-            </Button>
+          <div className="flex items-center justify-between gap-2 pt-1.5">
+            <span className="truncate ps-2 text-2xs text-muted-foreground">
+              {profile.hermesProfile
+                ? gt`Hermes bot · ${{ profile: profile.hermesProfile }}`
+                : gt`No Hermes bot linked`}
+            </span>
+            {isRunning ? (
+              <Button
+                size="icon-sm"
+                variant="destructive-outline"
+                aria-label={gt`Stop`}
+                onClick={() => void stop()}
+              >
+                <SquareIcon className="size-3.5 fill-current" />
+              </Button>
+            ) : (
+              <Button
+                size="icon-sm"
+                disabled={!enabled}
+                aria-label={command ? gt`Save instructions` : gt`Send message`}
+                onClick={() => void send()}
+              >
+                <ArrowUpIcon />
+              </Button>
+            )}
           </div>
         </div>
         <p className="mt-2 text-center text-xs text-muted-foreground">
-          {gt`Chat directly without starting Crew assignments. Open Crew to launch a 3-stage handoff, or use /agents and /crew to update instructions.`}
+          {gt`Chat directly with this Hermes bot. Use /agents or /crew to update instructions.`}
         </p>
       </div>
     </div>

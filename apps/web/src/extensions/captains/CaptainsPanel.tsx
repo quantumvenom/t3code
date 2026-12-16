@@ -44,29 +44,24 @@ export default function CaptainsPanel({
   }
   return (
     <div className="min-h-0 space-y-0.5 overflow-y-auto px-2 pb-1.5">
-      {profiles.map((profile) => {
-        const latest = board?.jobs.find((j) => j.profileId === profile.id);
-        return (
-          <SidebarMenuButton
-            type="button"
-            aria-label={profile.name}
-            key={profile.id}
-            size="lg"
-            isActive={profile.id === selected}
-            onClick={() => visit(profile.id)}
-          >
-            <Picture profile={profile} size="md" />
-            <span className="flex min-w-0 flex-1 flex-col text-start">
-              <span className="truncate text-sidebar-foreground">{profile.name}</span>
-              <span className="truncate text-xs font-normal text-muted-foreground">
-                {latest?.status === "blocked"
-                  ? gt`Needs input`
-                  : latest?.title || profile.description || labels[profile.role]}
-              </span>
+      {profiles.map((profile) => (
+        <SidebarMenuButton
+          type="button"
+          aria-label={profile.name}
+          key={profile.id}
+          size="lg"
+          isActive={profile.id === selected}
+          onClick={() => visit(profile.id)}
+        >
+          <Picture profile={profile} size="md" />
+          <span className="flex min-w-0 flex-1 flex-col text-start">
+            <span className="truncate text-sidebar-foreground">{profile.name}</span>
+            <span className="truncate text-xs font-normal text-muted-foreground">
+              {profile.description || labels[profile.role]}
             </span>
-          </SidebarMenuButton>
-        );
-      })}
+          </span>
+        </SidebarMenuButton>
+      ))}
       <div className="flex items-center justify-between ps-2">
         <Gateway board={board} failed={failed} />
         <Button
