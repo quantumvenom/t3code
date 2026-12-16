@@ -27,6 +27,7 @@ const profileCachePrefix = "t3-captains-profiles:";
 function isCachedProfile(value: unknown): value is CaptainProfile {
   if (!value || typeof value !== "object") return false;
   const row = value as Record<string, unknown>;
+  const dm = row.defaultModel as Record<string, unknown> | undefined;
   return (
     typeof row.id === "string" &&
     typeof row.name === "string" &&
@@ -35,7 +36,16 @@ function isCachedProfile(value: unknown): value is CaptainProfile {
     (row.avatar === null ||
       (typeof row.avatar === "string" &&
         /^data:image\/(?:jpeg|webp);base64,[a-zA-Z0-9+/]+=*$/.test(row.avatar))) &&
-    Array.isArray(row.skills)
+    Array.isArray(row.skills) &&
+    !!dm &&
+    typeof dm === "object" &&
+    typeof dm.provider === "string" &&
+    typeof dm.model === "string" &&
+    typeof dm.effort === "string" &&
+    Array.isArray(row.authorizedSubagents) &&
+    (row.hermesProfile === undefined ||
+      row.hermesProfile === null ||
+      typeof row.hermesProfile === "string")
   );
 }
 export function readCachedProfiles(
@@ -105,6 +115,7 @@ export function useBoard(
     (values) =>
       !!profileId &&
       (values.has(profileId) ||
+        values.has(`${profileId}:crew`) ||
         !!snapshot?.conversation?.entries.some(
           (entry) => entry.status === "blocked" && values.has(entry.id),
         )),

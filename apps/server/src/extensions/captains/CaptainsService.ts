@@ -8,6 +8,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import { recordCaptainBoard } from "./captainChatContext.ts";
 
 class BridgeError extends Schema.TaggedError<BridgeError>()("BridgeError", {
   cause: Schema.Defect(),
@@ -52,7 +53,9 @@ export const layer = Layer.succeed(CaptainsService, {
           child.stdin?.on("error", reject);
           child.stdin?.end(JSON.stringify(request));
         });
-        return decode(output);
+        const board = decode(output);
+        recordCaptainBoard(board);
+        return board;
       },
       catch: (cause) => new BridgeError({ cause }),
     }).pipe(

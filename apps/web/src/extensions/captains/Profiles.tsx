@@ -1,4 +1,9 @@
-import type { CaptainBoard, CaptainProfile, EnvironmentId } from "@t3tools/contracts";
+import {
+  DEFAULT_CAPTAIN_MODEL,
+  type CaptainBoard,
+  type CaptainProfile,
+  type EnvironmentId,
+} from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { CameraIcon } from "lucide-react";
 import { useRef, useState } from "react";
@@ -28,6 +33,9 @@ export function useProfiles(
     avatar: null,
     revision: 0,
     skills: [],
+    defaultModel: DEFAULT_CAPTAIN_MODEL,
+    authorizedSubagents: [],
+    hermesProfile: null,
     description: "",
     alias: "",
     notifications: true,

@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as HttpApiEndpoint from "effect/http-api/HttpApiEndpoint";
@@ -17,6 +18,44 @@ const workerId = Schema.String.check(
   Schema.isPattern(/^(?:accounting|procurement|maintenance|agk-controller|p-[0-9a-f]{12})$/),
 );
 const skill = Schema.String.check(Schema.isPattern(/^[a-z0-9-]{1,64}$/));
+const chatThreadId = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9:_-]{1,128}$/));
+const hermesProfileName = Schema.String.check(
+  Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/),
+);
+const modelProvider = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9._:/-]{0,128}$/));
+const modelId = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9._:/-]{1,128}$/));
+const modelEffort = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_-]{0,32}$/));
+const captainModel = Schema.Struct({
+  provider: modelProvider,
+  model: modelId,
+  effort: modelEffort,
+});
+export type CaptainModel = typeof captainModel.Type;
+export const DEFAULT_CAPTAIN_MODEL: CaptainModel = {
+  provider: "",
+  model: "gpt-6.3-astra",
+  effort: "low",
+};
+const authorizedCaptainSubagent = Schema.Struct({
+  kind: Schema.Literal("captain"),
+  profileId: workerId,
+});
+const authorizedProfileSubagent = Schema.Struct({
+  kind: Schema.Literal("profile"),
+  profile: hermesProfileName,
+});
+const authorizedModelSubagent = Schema.Struct({
+  kind: Schema.Literal("model"),
+  provider: modelProvider,
+  model: modelId,
+  effort: modelEffort,
+});
+const authorizedSubagent = Schema.Union([
+  authorizedCaptainSubagent,
+  authorizedProfileSubagent,
+  authorizedModelSubagent,
+]);
+export type CaptainAuthorizedSubagent = typeof authorizedSubagent.Type;
 const profile = Schema.Struct({
   id: workerId,
   name: Schema.String.check(Schema.isMaxLength(48), Schema.isPattern(/\S/)),
@@ -32,6 +71,15 @@ const profile = Schema.Struct({
     ),
   ),
   skills: Schema.Array(skill).check(Schema.isMaxLength(6)),
+  defaultModel: captainModel.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_CAPTAIN_MODEL)),
+  ),
+  authorizedSubagents: Schema.Array(authorizedSubagent)
+    .check(Schema.isMaxLength(24))
+    .pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  hermesProfile: Schema.NullOr(hermesProfileName).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
 });
 export type CaptainProfile = typeof profile.Type;
 const automation = Schema.Struct({
@@ -135,6 +183,11 @@ const request = Schema.Union([
     version: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
     deck: deckPayload,
   }),
+  Schema.Struct({
+    action: Schema.Literal("setChatThread"),
+    profileId: workerId,
+    threadId: Schema.NullOr(chatThreadId),
+  }),
   Schema.Struct({ action: Schema.Literal("saveAutomation"), profileId: workerId, automation }),
   Schema.Struct({ action: Schema.Literal("deleteAutomation"), ...saved, automationId: jobId }),
   Schema.Struct({
@@ -143,7 +196,11 @@ const request = Schema.Union([
     automationId: jobId,
     id: jobId,
   }),
-  Schema.Struct({ action: Schema.Literal("saveProfile"), profile }),
+  Schema.Struct({
+    action: Schema.Literal("saveProfile"),
+    profile,
+    createHermesProfile: Schema.optionalKey(Schema.Boolean),
+  }),
   Schema.Struct({
     action: Schema.Literal("start"),
     id: jobId,
@@ -197,6 +254,7 @@ const conversation = Schema.Struct({
   profileId: workerId,
   workspace: Schema.String.check(Schema.isMaxLength(4096)),
   instructions: Schema.Struct({ "AGENTS.md": instruction, "CREW.md": instruction }),
+  chatThreadId: Schema.optionalKey(Schema.NullOr(chatThreadId)),
   deck: Schema.optionalKey(Schema.NullOr(deck)),
   automations: Schema.Array(automation).check(Schema.isMaxLength(12)),
   entries: Schema.Array(
@@ -222,6 +280,16 @@ export const CaptainBoard = Schema.Struct({
     procurement: Schema.Array(skill).check(Schema.isMaxLength(32)),
     maintenance: Schema.Array(skill).check(Schema.isMaxLength(32)),
   }),
+  availableProfiles: Schema.Array(hermesProfileName)
+    .check(Schema.isMaxLength(64))
+    .pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  availableProfileMeta: Schema.Record(
+    hermesProfileName,
+    Schema.Struct({
+      title: Schema.String.check(Schema.isMaxLength(80)),
+      description: Schema.String.check(Schema.isMaxLength(320)),
+    }),
+  ).pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   jobs: Schema.Array(
     Schema.Struct({
       id: jobId,

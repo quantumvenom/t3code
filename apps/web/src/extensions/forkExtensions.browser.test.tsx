@@ -1,3 +1,4 @@
+import { answerRpc } from "../../test/fakeEnvironment";
 import {
   ENVIRONMENT_ID,
   installFakeEnvironment,
@@ -7,9 +8,12 @@ import {
 } from "./environment.testkit";
 import "~/index.css";
 import { RegistryContext } from "@effect/atom-react";
+import * as Effect from "effect/Effect";
 import { AtomRegistry } from "effect/reactivity";
 import {
+  DEFAULT_CAPTAIN_MODEL,
   EnvironmentId,
+  ORCHESTRATION_V2_WS_METHODS,
   ThreadId,
   type CaptainBoard,
   type CaptainDeck,
@@ -320,6 +324,9 @@ const exampleBoard: CaptainBoard = {
       alias: "",
       notifications: true,
       skills: [],
+      defaultModel: DEFAULT_CAPTAIN_MODEL,
+      authorizedSubagents: [],
+      hermesProfile: null,
       revision: 0,
     },
   ],
@@ -328,6 +335,8 @@ const exampleBoard: CaptainBoard = {
     procurement: ["procurement-ops"],
     maintenance: [],
   },
+  availableProfiles: ["missive-router", "wsl-admin"],
+  availableProfileMeta: {},
 };
 
 function chatBoard(
@@ -411,27 +420,27 @@ it("keeps unsent messages and blocked replies separate across Captain switches u
   const visit = async (name: string) => {
     await screen.getByRole("button", { name, exact: true }).click();
     await expect.element(screen.getByRole("heading", { name, exact: true })).toBeVisible();
+    await screen.getByRole("button", { name: /^Crew/ }).first().click();
     await expect.element(screen.getByLabelText("Reply", { exact: true })).toBeVisible();
   };
-  const agk = screen.getByLabelText("Message AGK Controller");
-  const procurement = screen.getByLabelText("Message Procurement");
+  const brief = screen.getByLabelText("Crew assignment brief", { exact: true });
   const reply = screen.getByLabelText("Reply", { exact: true });
   await visit("AGK Controller");
-  await agk.fill("Reconcile payment");
+  await brief.fill("Reconcile payment");
   await reply.fill("Receipt A");
-  const send = screen.getByRole("button", { name: "Send message", exact: true });
-  await send.click();
+  const startBtn = screen.getByRole("button", { name: "Start assignment", exact: true });
+  await startBtn.click();
   await expect.element(screen.getByText(/Couldn’t reach Captains/)).toBeVisible();
   await visit("Procurement");
-  await expect.element(procurement).toHaveValue("");
+  await expect.element(brief).toHaveValue("");
   await expect.element(reply).toHaveValue("");
-  await procurement.fill("Check order");
+  await brief.fill("Check order");
   await reply.fill("Receipt B");
   await visit("AGK Controller");
-  await expect.element(agk).toHaveValue("Reconcile payment");
+  await expect.element(brief).toHaveValue("Reconcile payment");
   await expect.element(reply).toHaveValue("Receipt A");
-  await send.click();
-  await expect.element(agk).toHaveValue("");
+  await startBtn.click();
+  await expect.element(brief).toHaveValue("");
   const sends = transport.calls.filter((input) => input.action === "start");
   expect(sends).toHaveLength(2);
   expect(sends[1]?.id).toBe(sends[0]?.id);
@@ -439,12 +448,12 @@ it("keeps unsent messages and blocked replies separate across Captain switches u
   await screen.getByRole("button", { name: "Reply and resume" }).click();
   await expect.element(reply).toHaveValue("");
   await visit("Procurement");
-  await expect.element(procurement).toHaveValue("Check order");
+  await expect.element(brief).toHaveValue("Check order");
   await expect.element(reply).toHaveValue("Receipt B");
-  await procurement.fill("");
+  await brief.fill("");
   await reply.fill("");
   await visit("AGK Controller");
-  await expect.element(agk).toHaveValue("");
+  await expect.element(brief).toHaveValue("");
   await expect.element(reply).toHaveValue("");
 });
 
@@ -568,6 +577,9 @@ it("revalidates a remounted Captain chat and sidebar when a write commits after 
         notifications: true,
         avatar: null,
         skills: [],
+        defaultModel: DEFAULT_CAPTAIN_MODEL,
+        authorizedSubagents: [],
+        hermesProfile: null,
         revision: 0,
       },
     ],
@@ -606,10 +618,11 @@ it("revalidates a remounted Captain chat and sidebar when a write commits after 
     );
   }
   await using screen = await renderConnected(<Switchable profileId="agk-controller" />);
-  const composer = screen.getByLabelText("Message AGK Controller");
-  await expect.element(composer).toBeVisible();
-  await composer.fill("Verify vendor invoice");
-  await screen.getByRole("button", { name: "Send message" }).click();
+  await screen.getByRole("button", { name: /^Crew/ }).first().click();
+  const brief = screen.getByLabelText("Crew assignment brief");
+  await expect.element(brief).toBeVisible();
+  await brief.fill("Verify vendor invoice");
+  await screen.getByRole("button", { name: "Start assignment" }).click();
   await vi.waitFor(() => expect(transport.calls.some((c) => c.action === "start")).toBe(true));
 
   // Switch AGK -> Procurement -> AGK before the write finishes.
@@ -621,6 +634,7 @@ it("revalidates a remounted Captain chat and sidebar when a write commits after 
   // Commit the in-flight write; both sidebar and remounted AGK chat must reflect it.
   commit.resolve();
   await expect.element(screen.getByTestId("sidebar-status")).toHaveTextContent("running");
+  await screen.getByRole("button", { name: /^Crew/ }).first().click();
   await expect.element(screen.getByText("Verify vendor invoice")).toBeVisible();
 });
 
@@ -1026,11 +1040,15 @@ it("opens persistent Captain chat in the main pane and stops polling on the retu
   expect(conversation.instructions["AGENTS.md"].text).toEqual(
     "Check the evidence.\n\nCite the source.",
   );
-  await composer.fill("Compare the invoice to the receipt.");
+  // Open Crew to launch an explicit 3-stage assignment while keeping main chat composer visible.
+  await chat.getByRole("button", { name: /^Crew/ }).first().click();
+  await expect.element(chat.getByRole("complementary", { name: "Crew" })).toBeVisible();
+  await expect.element(composer).toBeVisible();
+  await chat.getByLabelText("Crew assignment brief").fill("Compare the invoice to the receipt.");
   using _timers = fakeTimers({ shouldAdvanceTime: true });
   using starts = vi.spyOn(window, "setInterval");
   using stops = vi.spyOn(window, "clearInterval");
-  await chat.getByRole("button", { name: "Send message" }).click();
+  await chat.getByRole("button", { name: "Start assignment" }).click();
   await expect.element(chat.getByText("Operations Captain")).toBeVisible();
   await expect.element(chat.getByText("Independent review")).toBeVisible();
   await chat.getByText("Accounting", { exact: true }).click();
@@ -1043,9 +1061,6 @@ it("opens persistent Captain chat in the main pane and stops polling on the retu
     revision: 1,
     brief: "Compare the invoice to the receipt.",
   });
-  await chat.getByRole("button", { name: "Crew", exact: true }).first().click();
-  await expect.element(chat.getByRole("complementary", { name: "Crew" })).toBeVisible();
-  await expect.element(composer).toBeVisible();
   const count = transport.calls.length;
   const pollIndex = starts.mock.calls.findIndex(([, delay]) => delay === 10000);
   expect(pollIndex).toBeGreaterThanOrEqual(0);
@@ -1060,6 +1075,7 @@ it("opens persistent Captain chat in the main pane and stops polling on the retu
   expect(stops).toHaveBeenCalledWith(poll);
   expect(starts.mock.calls.filter(([, delay]) => delay === 10000)).toHaveLength(1);
   await screen.getByRole("button", { name: "AGK Controller", exact: true }).click();
+  await chat.getByRole("button", { name: /^Crew/ }).first().click();
   await expect.element(chat.getByText("Independent review")).toBeVisible();
 });
 
@@ -1199,9 +1215,14 @@ it("renders Captain Deck in extended mode, toggles with Alt+D, and moves Kanban 
         revision: 0,
         avatar: null,
         skills: [],
+        defaultModel: DEFAULT_CAPTAIN_MODEL,
+        authorizedSubagents: [],
+        hermesProfile: null,
       },
     ],
     availableSkills: { accounting: [], procurement: [], maintenance: [] },
+    availableProfiles: [],
+    availableProfileMeta: {},
     jobs: [],
     detail: null,
     conversation: {
@@ -1253,8 +1274,6 @@ it("renders Captain Deck in extended mode, toggles with Alt+D, and moves Kanban 
   await expect.element(deckAside).toBeVisible();
   expect(deckAside.element().className).toContain("md:w-[26rem]");
   await expect.element(screen.getByText("Backlit Mirrors")).toBeVisible();
-  await expect.element(screen.getByText("Board refreshed.")).toBeVisible();
-  await expect.element(screen.getByText("Open Deck: Procurement Deck")).toBeVisible();
 
   // Switch to Konover Work Orders kanban tab and move card to Verified Complete.
   await screen.getByRole("tab", { name: /Konover Work Orders/ }).click();
@@ -1267,11 +1286,16 @@ it("renders Captain Deck in extended mode, toggles with Alt+D, and moves Kanban 
     expect(transport.calls.some((call) => call.action === "saveDeck")).toBe(true),
   );
 
-  // Alt+D toggles the Deck sidebar closed and open.
-  window.dispatchEvent(new KeyboardEvent("keydown", { key: "d", altKey: true, bubbles: true }));
-  await expect.element(deckAside).not.toBeInTheDocument();
+  // Crew rail displays the handoff body and inline Open Deck notice.
+  await screen.getByRole("button", { name: /^Crew/ }).first().click();
+  await expect.element(screen.getByText("Board refreshed.")).toBeVisible();
+  await expect.element(screen.getByText("Open Deck: Procurement Deck")).toBeVisible();
+
+  // Alt+D toggles the Deck sidebar open and closed.
   window.dispatchEvent(new KeyboardEvent("keydown", { key: "d", altKey: true, bubbles: true }));
   await expect.element(screen.getByRole("complementary", { name: "Deck" })).toBeVisible();
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "d", altKey: true, bubbles: true }));
+  await expect.element(screen.getByRole("complementary", { name: "Deck" })).not.toBeInTheDocument();
 });
 
 it("auto-recovers from a transient Captains bridge failure while visible", async () => {
@@ -1300,6 +1324,110 @@ it("auto-recovers from a transient Captains bridge failure while visible", async
   await expect.element(screen.getByText("Hermes online")).toBeVisible();
   await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
   expect(transport.calls).toHaveLength(2);
+});
+
+it("configures a Captain's default model and authorized subagents in settings", async () => {
+  if (!captainsEnabled) return;
+  using _environment = installFakeEnvironment([]);
+  let current = chatBoard("agk-controller", "done");
+  using transport = boardTransport(async (input) => {
+    if (input.action === "saveProfile") {
+      const updated = { ...input.profile, revision: input.profile.revision + 1 };
+      current = {
+        ...current,
+        profiles: current.profiles.map((p) => (p.id === updated.id ? updated : p)),
+      };
+    }
+    return current;
+  });
+
+  await using screen = await renderConnected(
+    <SidebarProvider>
+      <Captains environmentId={ENVIRONMENT_ID} profileId="agk-controller" />
+    </SidebarProvider>,
+  );
+
+  await expect.element(screen.getByText(/GPT-6\.3[- ]Astra/)).toBeVisible();
+  await screen.getByRole("button", { name: "Settings" }).first().click();
+  await page.getByRole("button", { name: "Model & subagents" }).click();
+
+  // Change default reasoning effort from Low to High.
+  await page.getByLabelText("Default reasoning effort").click();
+  await page.getByRole("option", { name: "High", exact: true }).click();
+
+  // Authorize another Captain, a local Hermes profile, and a provider model.
+  await page.getByRole("checkbox", { name: /Procurement/ }).click();
+  await page.getByRole("checkbox", { name: "missive-router" }).click();
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+
+  await page.getByRole("button", { name: "Save profile" }).click();
+
+  await vi.waitFor(() =>
+    expect(transport.calls.some((call) => call.action === "saveProfile")).toBe(true),
+  );
+  const saved = transport.calls.find(
+    (call): call is Extract<CaptainRequest, { action: "saveProfile" }> =>
+      call.action === "saveProfile",
+  )!;
+  expect(saved.profile.defaultModel).toEqual({
+    provider: "",
+    model: "gpt-6.3-astra",
+    effort: "high",
+  });
+  expect(saved.profile.authorizedSubagents).toEqual([
+    { kind: "captain", profileId: "procurement" },
+    { kind: "profile", profile: "missive-router" },
+    expect.objectContaining({ kind: "model", effort: "low" }),
+  ]);
+  await expect.element(screen.getByText("3 subagents")).toBeVisible();
+});
+
+it("chats directly with a Captain using T3 thread chat without starting Crew assignments", async () => {
+  if (!captainsEnabled) return;
+  localStorage.removeItem(`t3-captains-chat-thread:${ENVIRONMENT_ID}:agk-controller`);
+  using _environment = installFakeEnvironment([threadWithHistory("thread", 1)], {
+    acceptCommands: true,
+  });
+  const launched: Array<Record<string, unknown>> = [];
+  using _launchRpc = answerRpc(ORCHESTRATION_V2_WS_METHODS.launchThread, (payload) => {
+    const entry = payload as Record<string, unknown>;
+    launched.push(entry);
+    return Effect.succeed({ threadId: entry.threadId, sequence: 1 });
+  });
+  let boundThreadId: string | null = null;
+  using transport = boardTransport(async (input) => {
+    if (input.action === "setChatThread") boundThreadId = input.threadId;
+    const base = chatBoard("agk-controller", "done");
+    return {
+      ...base,
+      conversation: base.conversation
+        ? { ...base.conversation, chatThreadId: boundThreadId }
+        : null,
+    };
+  });
+
+  await using screen = await mountThread();
+  await screen.getByRole("button", { name: "Captains", exact: true }).click();
+  await screen.getByRole("button", { name: "AGK Controller", exact: true }).click();
+  await expect
+    .element(screen.getByRole("heading", { name: "AGK Controller", exact: true }))
+    .toBeVisible();
+
+  const composer = screen.getByLabelText("Message AGK Controller");
+  await expect.element(composer).toBeVisible();
+  await composer.fill("Hello Captain, quick question");
+  const sendButton = screen.getByRole("button", { name: "Send message" });
+  await expect.element(sendButton).toBeEnabled();
+  await sendButton.click();
+
+  await vi.waitFor(() => expect(launched).toHaveLength(1));
+  expect(launched[0]).toMatchObject({
+    modelSelection: expect.objectContaining({ model: "gpt-6.3-astra" }),
+    initialMessage: expect.objectContaining({ text: "Hello Captain, quick question" }),
+  });
+  // Sending a normal chat message must NOT start a Hermes Crew assignment.
+  expect(transport.calls.some((call) => call.action === "start")).toBe(false);
+  expect(transport.calls.some((call) => call.action === "setChatThread")).toBe(true);
 });
 
 it("omits disabled Traces and its shortcut from displayed Settings rows and picker", () => {

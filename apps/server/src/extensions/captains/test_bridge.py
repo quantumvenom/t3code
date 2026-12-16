@@ -156,8 +156,14 @@ class BridgeTest(unittest.TestCase):
                          ["accounting", "maintenance"])
         self.assertFalse(bridge.profile(key).exists())
         self.assertFalse(result["profiles"][0]["notifications"])
+        # Cannot remove while assignments are unfinished; succeeds once cancelled and stays removed.
         with self.assertRaises(ValueError):
             bridge.handle(dict(action="removeProfile", profileId=key, revision=4))
+        for row in bridge.handle(dict(action="list", profileId=key))["conversation"]["entries"]:
+            bridge.handle(dict(action="cancel", id=row["id"], profileId=key))
+        after_remove = bridge.handle(dict(action="removeProfile", profileId=key, revision=4))
+        self.assertNotIn(key, [p["id"] for p in after_remove["profiles"]])
+        self.assertNotIn(key, bridge.profiles())
 
     def test_remove_custom_profile_rejects_open_work_and_keeps_archives(self):
         key = "p-abc123abc123"
@@ -402,6 +408,154 @@ class BridgeTest(unittest.TestCase):
         # Stale version rejected.
         with self.assertRaises(ValueError):
             bridge.handle(dict(action="saveDeck", profileId=owner, version=conv["deck"]["version"], deck=moved))
+
+    def test_default_model_and_authorized_subagents(self):
+        # Discover only real non-captain local Hermes profiles.
+        for name in ("missive-router", "wsl-admin", "captain-accounting", "default"):
+            (bridge.ROOT / "profiles" / name).mkdir(parents=True)
+        (bridge.ROOT / "profiles" / "linked-profile").symlink_to(bridge.ROOT / "profiles" / "missive-router")
+        listed = bridge.handle(dict(action="list"))
+        self.assertEqual(listed["availableProfiles"], ["missive-router", "wsl-admin"])
+        agk = next(p for p in listed["profiles"] if p["id"] == "agk-controller")
+        self.assertEqual(agk["defaultModel"], {"provider": "", "model": "gpt-6.3-astra", "effort": "low"})
+        self.assertEqual(agk["authorizedSubagents"], [])
+
+        # Default start passes gpt-6.3-astra / low to the specialist stage only.
+        bridge.handle(dict(self.start, profileId="agk-controller", revision=0))
+        first_rows = bridge.stages(self.conn, self.key)
+        first_task = kb.get_task(self.conn, first_rows[0]["id"])
+        review_task = kb.get_task(self.conn, first_rows[1]["id"])
+        self.assertEqual(first_task.model_override, "gpt-6.3-astra")
+        self.assertIsNone(first_task.provider_override)
+        self.assertEqual(first_task.reasoning_effort, "low")
+        self.assertIsNone(review_task.model_override)
+
+        # Prepare managed folder and validate bad edits are rejected.
+        folder = bridge.profile("agk-controller")
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / ".t3-captains").touch()
+        for bad in (
+            dict(defaultModel={"provider": "", "model": "", "effort": "low"}),
+            dict(defaultModel={"provider": "", "model": "bad model", "effort": "low"}),
+            dict(defaultModel={"provider": "", "model": "gpt-6.3-astra", "effort": "low", "extra": "x"}),
+            dict(authorizedSubagents=[{"kind": "captain", "profileId": "agk-controller"}]),
+            dict(authorizedSubagents=[{"kind": "captain", "profileId": "missing"}]),
+            dict(authorizedSubagents=[{"kind": "profile", "profile": "linked-profile"}]),
+            dict(authorizedSubagents=[{"kind": "profile", "profile": "captain-accounting"}]),
+            dict(authorizedSubagents=[{"kind": "model", "provider": "codex", "model": "gpt-6.1-sol", "effort": "high"},
+                                      {"kind": "model", "provider": "codex", "model": "gpt-6.1-sol", "effort": "high"}]),
+            dict(authorizedSubagents=[{"kind": "unknown", "id": "x"}]),
+        ):
+            with self.assertRaises(ValueError):
+                bridge.save_profile(dict(agk, **bad))
+
+        # Valid per-Captain defaultModel + mixed authorizedSubagents save and apply to new assignments.
+        updated_model = {"provider": "claudeAgent", "model": "claude-opus-5-5", "effort": "high"}
+        subagents = [
+            {"kind": "captain", "profileId": "procurement"},
+            {"kind": "profile", "profile": "missive-router"},
+            {"kind": "model", "provider": "codex", "model": "gpt-6.1-sol", "effort": "xhigh"},
+        ]
+        saved = bridge.handle(dict(
+            action="saveProfile",
+            profile=dict(agk, defaultModel=updated_model, authorizedSubagents=subagents),
+        ))
+        saved_agk = next(p for p in saved["profiles"] if p["id"] == "agk-controller")
+        self.assertEqual(saved_agk["defaultModel"], updated_model)
+        self.assertEqual(saved_agk["authorizedSubagents"], subagents)
+
+        second_key = str(uuid.uuid4())
+        bridge.handle(dict(self.start, id=second_key, profileId="agk-controller", revision=1))
+        second_rows = bridge.stages(self.conn, second_key)
+        second_task = kb.get_task(self.conn, second_rows[0]["id"])
+        self.assertEqual(second_task.model_override, "claude-opus-5-5")
+        self.assertEqual(second_task.provider_override, "anthropic")
+        self.assertEqual(second_task.reasoning_effort, "high")
+        # Earlier assignment retains its original model.
+        self.assertEqual(kb.get_task(self.conn, first_rows[0]["id"]).model_override, "gpt-6.3-astra")
+        # Context carries authorized subagents snapshot.
+        ctx = kb.build_worker_context(self.conn, second_rows[0]["id"])
+        self.assertIn("Authorized subagents", ctx)
+        self.assertIn("captain: Procurement (procurement)", ctx)
+        self.assertIn("profile: missive-router", ctx)
+        self.assertIn("model: codex / gpt-6.1-sol (effort: xhigh)", ctx)
+
+    def test_chat_thread_binding_persists_without_bumping_profile_revision(self):
+        owner = "procurement"
+        initial = bridge.handle(dict(action="list", profileId=owner))
+        self.assertIsNone(initial["conversation"]["chatThreadId"])
+        bound = bridge.handle(dict(action="setChatThread", profileId=owner, threadId="thread_abc-123"))
+        self.assertEqual(bound["conversation"]["chatThreadId"], "thread_abc-123")
+        proc = next(p for p in bound["profiles"] if p["id"] == owner)
+        self.assertEqual(proc["revision"], 0)
+        with self.assertRaises(ValueError):
+            bridge.handle(dict(action="setChatThread", profileId=owner, threadId="../bad thread"))
+        cleared = bridge.handle(dict(action="setChatThread", profileId=owner, threadId=None))
+        self.assertIsNone(cleared["conversation"]["chatThreadId"])
+
+    def test_hermes_profile_one_to_one_link_and_creation(self):
+        # Existing real Hermes profile with profile.yaml metadata
+        acc_dir = bridge.ROOT / "profiles" / "acc-documentation"
+        acc_dir.mkdir(parents=True)
+        (acc_dir / "profile.yaml").write_text(
+            'description: "Tracks ACC Daily Reports and Toolbox Talks."\n'
+            'ui_meta:\n  hermes-bots:\n    title: "ACC Documentation"\n'
+        )
+        listed = bridge.handle(dict(action="list"))
+        self.assertIn("acc-documentation", listed["availableProfiles"])
+        self.assertEqual(
+            listed["availableProfileMeta"]["acc-documentation"],
+            {"title": "ACC Documentation", "description": "Tracks ACC Daily Reports and Toolbox Talks."},
+        )
+
+        # Link a new Captain 1:1 to acc-documentation without creating a shadow captain-* folder
+        new_id = "p-accd0c000001"
+        base = dict(
+            id=new_id, role="procurement", name="ACC Documentation", alias="accdoc",
+            description="Tracks ACC Daily Reports.", notifications=True, avatar=None,
+            skills=[], defaultModel=bridge.DEFAULT_MODEL, authorizedSubagents=[],
+            hermesProfile="acc-documentation", revision=-1,
+        )
+        saved = bridge.handle(dict(action="saveProfile", profile=base))
+        linked = next(p for p in saved["profiles"] if p["id"] == new_id)
+        self.assertEqual(linked["hermesProfile"], "acc-documentation")
+        self.assertFalse(bridge.profile(new_id).exists())
+
+        # Second Captain cannot link to the same Hermes profile (strict 1:1)
+        other = dict(bridge.profiles()["procurement"], hermesProfile="acc-documentation")
+        with self.assertRaises(ValueError):
+            bridge.handle(dict(action="saveProfile", profile=other))
+
+        # Starting a Crew assignment dispatches stage 0 directly to the real Hermes profile
+        job_id = str(uuid.uuid4())
+        started = bridge.handle(dict(action="start", id=job_id, role="procurement",
+                                     profileId=new_id, revision=0, brief="Check missing dailies."))
+        self.assertEqual(started["jobs"][0]["profileId"], new_id)
+        self.assertEqual(bridge.stages(self.conn, job_id)[0]["assignee"], "acc-documentation")
+        self.assertEqual(len(started["conversation"]["entries"]), 1)
+
+        # Atomically create a brand new Hermes bot profile via createHermesProfile=True
+        fresh_id = "p-f0e540000001"
+        fresh = dict(
+            id=fresh_id, role="maintenance", name="Site Ops", alias="siteops",
+            description="Monitors jobsite services.", notifications=True, avatar=None,
+            skills=[], defaultModel=bridge.DEFAULT_MODEL, authorizedSubagents=[],
+            hermesProfile="site-ops", revision=-1,
+        )
+        created = bridge.handle(dict(action="saveProfile", profile=fresh, createHermesProfile=True))
+        self.assertIn("site-ops", created["availableProfiles"])
+        created_dir = bridge.ROOT / "profiles" / "site-ops"
+        self.assertTrue((created_dir / "config.yaml").is_file())
+        self.assertTrue((created_dir / "SOUL.md").is_file())
+        self.assertTrue((created_dir / "profile.yaml").is_file())
+        self.assertEqual((created_dir / "config.yaml").stat().st_mode & 0o777, 0o600)
+        # Cannot re-create an existing Hermes profile
+        with self.assertRaises(ValueError):
+            bridge.handle(dict(
+                action="saveProfile",
+                profile=dict(fresh, id="p-f0e540000002", name="Site Ops 2", alias="siteops2"),
+                createHermesProfile=True,
+            ))
 
 
 if __name__ == "__main__":

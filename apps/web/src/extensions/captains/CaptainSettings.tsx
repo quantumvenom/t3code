@@ -1,30 +1,51 @@
 import { useBlocker } from "@tanstack/react-router";
-import type {
-  CaptainAutomation,
-  CaptainBoard,
-  CaptainProfile,
-  CaptainRequest,
-  EnvironmentId,
+import {
+  DEFAULT_CAPTAIN_MODEL,
+  type CaptainAutomation,
+  type CaptainBoard,
+  type CaptainProfile,
+  type CaptainRequest,
+  type EnvironmentId,
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { BotIcon, FileTextIcon, MonitorIcon, Settings2Icon } from "lucide-react";
+import { BotIcon, CpuIcon, FileTextIcon, MonitorIcon, Settings2Icon } from "lucide-react";
 import { useRef, useState } from "react";
 import { Button } from "../../components/ui/button";
 import { Checkbox } from "../../components/ui/checkbox";
 import { Dialog, DialogPopup, DialogTitle } from "../../components/ui/dialog";
 import { Input } from "../../components/ui/input";
+import {
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+} from "../../components/ui/select";
 import { Switch } from "../../components/ui/switch";
 import { Textarea } from "../../components/ui/textarea";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { cn, randomUUID } from "../../lib/utils";
 import { Automations } from "./Automations";
+import { CaptainModelSettings } from "./CaptainModelSettings";
 import { AvatarEditor, Gateway, teams, useLabels } from "./Profiles";
 import type { BoardRequest } from "./useBoard";
 
 type FileName = "AGENTS.md" | "CREW.md";
 type Edit = { file: FileName; text: string; version: string; original: string };
-type Tab = "general" | "instructions" | "automations" | "environment";
+type Tab = "general" | "agents" | "instructions" | "automations" | "environment";
 const files = ["AGENTS.md", "CREW.md"] as const;
+const HERMES_NONE = "__none__";
+const HERMES_CREATE = "__create__";
+const HERMES_SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+
+function slugifyHermesProfile(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64);
+}
 
 export function CaptainSettings({
   environmentId,
@@ -59,10 +80,15 @@ export function CaptainSettings({
         notifications: true,
         avatar: null,
         skills: [],
+        defaultModel: DEFAULT_CAPTAIN_MODEL,
+        authorizedSubagents: [],
+        hermesProfile: null,
         revision: -1,
       },
   );
   const [profile, setProfile] = useState(baseline);
+  const [creatingHermes, setCreatingHermes] = useState(false);
+  const [newHermesSlug, setNewHermesSlug] = useState("");
   const [file, setFile] = useState<FileName>("AGENTS.md");
   const [edit, setEdit] = useState<Edit | null>(null);
   const [rule, setRule] = useState<CaptainAutomation | null>(null);
@@ -81,11 +107,45 @@ export function CaptainSettings({
         (p) => p.id !== profile.id && p.alias.toLowerCase() === profile.alias.toLowerCase(),
       ));
   const skills = board.availableSkills[profile.role];
-  const profileDirty = JSON.stringify(profile) !== JSON.stringify(baseline);
+  const linkedByOther = new Map<string, string>();
+  for (const candidate of board.profiles) {
+    if (candidate.id !== profile.id && candidate.hermesProfile) {
+      linkedByOther.set(candidate.hermesProfile.toLowerCase(), candidate.name);
+    }
+  }
+  const effectiveHermesSlug = creatingHermes
+    ? newHermesSlug.trim() || slugifyHermesProfile(profile.name)
+    : profile.hermesProfile;
+  const hermesCreateInvalid =
+    creatingHermes &&
+    (!effectiveHermesSlug ||
+      !HERMES_SLUG_RE.test(effectiveHermesSlug) ||
+      effectiveHermesSlug.startsWith("captain-") ||
+      effectiveHermesSlug === "default" ||
+      board.availableProfiles.some(
+        (existing) => existing.toLowerCase() === effectiveHermesSlug.toLowerCase(),
+      ) ||
+      linkedByOther.has(effectiveHermesSlug.toLowerCase()));
+  const hermesLinkUnavailable =
+    !creatingHermes &&
+    !!profile.hermesProfile &&
+    (!board.availableProfiles.includes(profile.hermesProfile) ||
+      linkedByOther.has(profile.hermesProfile.toLowerCase()));
+  const subagentUnavailable = profile.authorizedSubagents.some(
+    (entry) =>
+      (entry.kind === "captain" &&
+        (entry.profileId === profile.id ||
+          !board.profiles.some((candidate) => candidate.id === entry.profileId))) ||
+      (entry.kind === "profile" &&
+        (entry.profile === effectiveHermesSlug ||
+          !board.availableProfiles.includes(entry.profile))),
+  );
+  const profileDirty = creatingHermes || JSON.stringify(profile) !== JSON.stringify(baseline);
   const contentDirty = !!rule || (!!edit && edit.original !== edit.text);
   const dirty = profileDirty || contentDirty;
   const tabs = [
     { id: "general", icon: Settings2Icon, title: gt`General` },
+    { id: "agents", icon: CpuIcon, title: gt`Model & subagents` },
     { id: "instructions", icon: FileTextIcon, title: gt`Instructions` },
     { id: "automations", icon: BotIcon, title: gt`Automations` },
     { id: "environment", icon: MonitorIcon, title: gt`Environment` },
@@ -121,7 +181,33 @@ export function CaptainSettings({
     return ok;
   }
   async function saveProfile() {
-    if (await save({ action: "saveProfile", profile: { ...profile, name } })) {
+    const nextHermes = creatingHermes ? effectiveHermesSlug : profile.hermesProfile;
+    const nextAuthorized = nextHermes
+      ? profile.authorizedSubagents.filter(
+          (entry) => !(entry.kind === "profile" && entry.profile === nextHermes),
+        )
+      : profile.authorizedSubagents;
+    const payload: CaptainRequest = creatingHermes
+      ? {
+          action: "saveProfile",
+          profile: {
+            ...profile,
+            name,
+            hermesProfile: nextHermes,
+            authorizedSubagents: nextAuthorized,
+          },
+          createHermesProfile: true,
+        }
+      : {
+          action: "saveProfile",
+          profile: {
+            ...profile,
+            name,
+            hermesProfile: nextHermes,
+            authorizedSubagents: nextAuthorized,
+          },
+        };
+    if (await save(payload)) {
       released.current = true;
       if (initial) onClose();
       else onCreated?.(profile.id);
@@ -160,6 +246,7 @@ export function CaptainSettings({
       setEdit(null);
   }
   const general = tab === "general";
+  const profileTab = general || tab === "agents" || tab === "environment";
   return (
     <Dialog
       open
@@ -175,7 +262,7 @@ export function CaptainSettings({
           <nav className="flex shrink-0 gap-0.5 overflow-x-auto bg-muted/60 p-2 pe-12 sm:w-48 sm:flex-col sm:pe-2">
             {tabs.map(
               ({ id, icon: Icon, title }) =>
-                (initial || id === "general" || id === "environment") && (
+                (initial || id === "general" || id === "agents" || id === "environment") && (
                   <button
                     key={id}
                     type="button"
@@ -265,6 +352,121 @@ export function CaptainSettings({
                           >{gt`Choose a unique alias using letters, numbers, underscores or hyphens.`}</p>
                         )}
                       </div>
+                      <div className="space-y-2 p-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <label htmlFor="captain-hermes-profile">{gt`Hermes bot`}</label>
+                            <p className="text-xs text-muted-foreground">{gt`Link 1:1 with a local Hermes profile or create a new one.`}</p>
+                          </div>
+                          <div className="w-60">
+                            <Select
+                              value={
+                                creatingHermes
+                                  ? HERMES_CREATE
+                                  : (profile.hermesProfile ?? HERMES_NONE)
+                              }
+                              disabled={writing}
+                              onValueChange={(value) => {
+                                if (!value || value === HERMES_NONE) {
+                                  setCreatingHermes(false);
+                                  setNewHermesSlug("");
+                                  setProfile({ ...profile, hermesProfile: null });
+                                  return;
+                                }
+                                if (value === HERMES_CREATE) {
+                                  setCreatingHermes(true);
+                                  setNewHermesSlug(
+                                    (prev) => prev || slugifyHermesProfile(profile.name),
+                                  );
+                                  return;
+                                }
+                                setCreatingHermes(false);
+                                setNewHermesSlug("");
+                                const meta = board.availableProfileMeta?.[value];
+                                const nextName =
+                                  !initial && !profile.name.trim()
+                                    ? meta?.title || value
+                                    : profile.name;
+                                const nextDesc =
+                                  !initial && !profile.description.trim()
+                                    ? meta?.description || ""
+                                    : profile.description;
+                                setProfile({
+                                  ...profile,
+                                  name: nextName,
+                                  description: nextDesc,
+                                  hermesProfile: value,
+                                  authorizedSubagents: profile.authorizedSubagents.filter(
+                                    (entry) =>
+                                      !(entry.kind === "profile" && entry.profile === value),
+                                  ),
+                                });
+                              }}
+                            >
+                              <SelectTrigger id="captain-hermes-profile" size="sm">
+                                <SelectValue>
+                                  {creatingHermes
+                                    ? gt`Create new Hermes bot…`
+                                    : profile.hermesProfile
+                                      ? board.availableProfileMeta?.[profile.hermesProfile]
+                                          ?.title || profile.hermesProfile
+                                      : gt`None (advisory only)`}
+                                </SelectValue>
+                              </SelectTrigger>
+                              <SelectPopup>
+                                <SelectItem
+                                  value={HERMES_NONE}
+                                >{gt`None (advisory only)`}</SelectItem>
+                                {board.availableProfiles.map((slug) => {
+                                  const owner = linkedByOther.get(slug.toLowerCase());
+                                  const title = board.availableProfileMeta?.[slug]?.title;
+                                  const label =
+                                    title && title !== slug ? `${title} (${slug})` : slug;
+                                  return (
+                                    <SelectItem key={slug} value={slug} disabled={!!owner}>
+                                      {owner ? `${label} (${owner})` : label}
+                                    </SelectItem>
+                                  );
+                                })}
+                                <SelectItem
+                                  value={HERMES_CREATE}
+                                >{gt`Create new Hermes bot…`}</SelectItem>
+                              </SelectPopup>
+                            </Select>
+                          </div>
+                        </div>
+                        {creatingHermes && (
+                          <div className="space-y-1 pt-1">
+                            <label
+                              htmlFor="captain-hermes-slug"
+                              className="text-xs font-medium"
+                            >{gt`New Hermes profile name`}</label>
+                            <Input
+                              id="captain-hermes-slug"
+                              maxLength={64}
+                              placeholder={
+                                slugifyHermesProfile(profile.name) || "acc-documentation"
+                              }
+                              value={newHermesSlug}
+                              disabled={writing}
+                              aria-invalid={hermesCreateInvalid}
+                              onChange={(e) => setNewHermesSlug(e.currentTarget.value)}
+                            />
+                            {hermesCreateInvalid && (
+                              <p
+                                role="alert"
+                                className="text-xs text-destructive"
+                              >{gt`Choose a unique profile name using letters, numbers, dots, underscores or hyphens.`}</p>
+                            )}
+                          </div>
+                        )}
+                        {hermesLinkUnavailable && (
+                          <p
+                            role="alert"
+                            className="text-xs text-destructive"
+                          >{gt`Selected Hermes profile is unavailable or already linked.`}</p>
+                        )}
+                      </div>
                     </div>
                   </section>
                   <section className="space-y-2">
@@ -306,7 +508,7 @@ export function CaptainSettings({
                       </div>
                     </div>
                   </section>
-                  {initial && profile.id.startsWith("p-") && (
+                  {initial && (
                     <div>
                       <Button
                         variant="destructive-outline"
@@ -318,6 +520,15 @@ export function CaptainSettings({
                   )}
                 </>
               )}
+              {tab === "agents" && (
+                <CaptainModelSettings
+                  environmentId={environmentId}
+                  profile={profile}
+                  board={board}
+                  writing={writing}
+                  onChange={setProfile}
+                />
+              )}
               {tab === "environment" && (
                 <>
                   <h2 className="text-xl font-semibold tracking-tight">{gt`Environment`}</h2>
@@ -327,7 +538,9 @@ export function CaptainSettings({
                       <div className="p-4">
                         <dt>{gt`Project`}</dt>
                         <dd className="mt-1 font-mono text-xs wrap-anywhere text-muted-foreground">
-                          {chat?.workspace ?? gt`Hermes scratch workspace`}
+                          {profile.hermesProfile
+                            ? `~/.hermes/profiles/${profile.hermesProfile}`
+                            : (chat?.workspace ?? gt`Hermes scratch workspace`)}
                         </dd>
                       </div>
                       <div className="flex flex-wrap justify-between gap-2 p-4">
@@ -464,7 +677,7 @@ export function CaptainSettings({
                 />
               )}
             </div>
-            {(failed || general || tab === "environment") && (
+            {(failed || profileTab) && (
               <div className="flex shrink-0 items-center justify-end gap-4 border-t px-6 py-3">
                 {failed && (
                   <p
@@ -472,14 +685,17 @@ export function CaptainSettings({
                     className="me-auto text-xs text-destructive"
                   >{gt`Couldn’t save. Refresh Captains and try again.`}</p>
                 )}
-                {(general || tab === "environment") && (
+                {profileTab && (
                   <Button
                     disabled={
                       writing ||
                       !name ||
                       duplicate ||
                       aliasInvalid ||
+                      hermesCreateInvalid ||
+                      hermesLinkUnavailable ||
                       profile.skills.some((s) => !skills.includes(s)) ||
+                      subagentUnavailable ||
                       !profileDirty ||
                       (!initial && board.profiles.length >= 16)
                     }

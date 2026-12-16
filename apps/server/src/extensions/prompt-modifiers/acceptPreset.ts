@@ -10,6 +10,7 @@ import { validatePresetCapabilities } from "@t3tools/shared/extensions/prompt-mo
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { compileLivePreset } from "./livePreset.ts";
 import { makePresetWorkspace } from "./presetWorkspace.ts";
+import { applyCaptainChatContext } from "../captains/captainChatContext.ts";
 import { forkExtensions } from "../forkExtensions.ts";
 
 type Dispatch = Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>;
@@ -77,6 +78,9 @@ export const makePresetCompilation = Effect.gen(function* () {
     text: string,
   ) {
     const accepted = yield* accept(message, parentInstanceId);
-    return compileLivePreset(accepted.context, text);
+    const compiled = compileLivePreset(accepted.context, text);
+    return message.createdBy === "user" && !message.text.trimStart().startsWith("/")
+      ? applyCaptainChatContext(message.threadId, compiled)
+      : compiled;
   });
 });

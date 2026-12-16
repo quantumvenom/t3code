@@ -44,7 +44,7 @@ DEFAULTS = {
 }
 # Only these installed instruction files can be selected. No profile configs,
 # credentials, shell scripts or integration permissions travel with a skill.
-ACCOUNTING = "profiles/agk-controller/skills/accounting/"
+ACCOUNTING = "profiles/accounting/skills/accounting/"
 SKILLS = {
     "accounting": [
         ACCOUNTING + name for name in (
@@ -100,9 +100,6 @@ def ensure_worker(worker_id, role):
 
 
 def provision(kb):
-    for role in ROLES:
-        ensure_worker(role, role)
-    ensure_worker("agk-controller", "accounting")
     if DB.exists():
         if not (DIRECTORY / ".t3-captains").is_file():
             raise RuntimeError("Existing unrelated board")
@@ -113,7 +110,40 @@ def provision(kb):
 
 
 FILES = ("AGENTS.md", "CREW.md")
-PREFERENCES = dict(description="", alias="", notifications=True)
+DEFAULT_MODEL = {"provider": "", "model": "gpt-6.3-astra", "effort": "low"}
+HERMES_PROFILE_NAME = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+MODEL_PROVIDER_RE = re.compile(r"^[a-zA-Z0-9._:/-]{0,128}$")
+MODEL_ID_RE = re.compile(r"^[a-zA-Z0-9._:/-]{1,128}$")
+MODEL_EFFORT_RE = re.compile(r"^[a-zA-Z0-9_-]{0,32}$")
+HERMES_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"})
+PROVIDER_MAP = {
+    "codex": "openai-codex",
+    "openai-codex": "openai-codex",
+    "openai": "openai-api",
+    "openai-api": "openai-api",
+    "claudeagent": "anthropic",
+    "claude": "anthropic",
+    "claude-code": "anthropic",
+    "anthropic": "anthropic",
+    "antigravity": "gemini",
+    "google": "gemini",
+    "gemini": "gemini",
+    "grok": "xai",
+    "xai": "xai",
+    "opencode": "opencode-zen",
+    "opencode-zen": "opencode-zen",
+    "openrouter": "openrouter",
+    "nous": "nous",
+    "zai": "zai",
+}
+PREFERENCES = dict(
+    description="",
+    alias="",
+    notifications=True,
+    defaultModel=DEFAULT_MODEL,
+    authorizedSubagents=[],
+    hermesProfile=None,
+)
 
 
 def atomic_write(path, text):
@@ -127,10 +157,35 @@ def captain_file(key, name):
     if key not in DEFAULTS and not re.fullmatch(r"p-[0-9a-f]{12}", key):
         raise ValueError("Invalid Captain")
     path = ROOT / "captains" / key / name
-    if (name not in (*FILES, "automations.json", "deck.json") or path.resolve() != path
+    if (name not in (*FILES, "automations.json", "deck.json", "chat.json") or path.resolve() != path
             or (path.exists() and not path.is_file())):
         raise ValueError("Invalid Captain file")
     return path
+
+
+CHAT_THREAD_RE = re.compile(r"^[a-zA-Z0-9:_-]{1,128}$")
+
+
+def read_chat_thread(key):
+    path = captain_file(key, "chat.json")
+    if not path.exists():
+        return None
+    try:
+        if path.stat().st_size > 1024:
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+        tid = data.get("threadId") if isinstance(data, dict) else None
+        return tid if isinstance(tid, str) and CHAT_THREAD_RE.fullmatch(tid) else None
+    except (ValueError, TypeError, OSError):
+        return None
+
+
+def save_chat_thread(key, thread_id):
+    if thread_id is not None:
+        check_text(thread_id, 128)
+        if not CHAT_THREAD_RE.fullmatch(thread_id):
+            raise ValueError("Invalid chat thread")
+    atomic_write(captain_file(key, "chat.json"), json.dumps({"threadId": thread_id}))
 
 
 def check_text(value, limit):
@@ -325,6 +380,8 @@ def save_deck(conn, key, req):
 def profile_records():
     path = DIRECTORY / "profiles.json"
     saved = json.loads(path.read_text()) if path.is_file() else {}
+    if (DIRECTORY / ".profiles-managed").is_file():
+        return saved
     workers = {key: dict(id=key, name=name, role=role, revision=0, avatar=None, skills=[])
                for key, (name, role) in DEFAULTS.items()}
     return {**workers, **saved}
@@ -333,7 +390,10 @@ def profile_records():
 def read_profile(key, record):
     if record["id"] != key or record["role"] not in SPECIALISTS:
         raise ValueError("Invalid Captain")
-    return {**PREFERENCES, **record}
+    merged = {**PREFERENCES, **record}
+    merged["defaultModel"] = dict(merged["defaultModel"])
+    merged["authorizedSubagents"] = [dict(item) for item in merged["authorizedSubagents"]]
+    return merged
 
 
 def profiles():
@@ -347,25 +407,42 @@ def worker_name(worker):
     return key
 
 
+def stage_assignee(worker):
+    linked = worker.get("hermesProfile")
+    if linked:
+        return linked
+    return "captain-" + worker_name(worker)
+
+
 def owner_role(assignee, workers):
+    for key, worker in workers.items():
+        if worker.get("hermesProfile") == assignee:
+            return key, worker["role"]
     key, _, role = assignee.removeprefix("captain-").partition("-as-")
     worker = workers.get(key, {})
     return key, role or worker.get("originalRole", worker.get("role", key))
 
 
+def _owner_assignees(key, worker=None):
+    linked = worker.get("hermesProfile") if worker else None
+    return ("captain-" + key, "captain-" + key + "-as-*", linked or "")
+
+
 def remove_profile(conn, key, revision):
     workers = profiles()
-    if key in DEFAULTS or workers[key]["revision"] != revision:
+    if key not in workers or workers[key]["revision"] != revision:
         raise ValueError("Cannot remove profile")
     if conn.execute("""
         SELECT 1 FROM tasks t JOIN tasks first
         ON first.idempotency_key = substr(t.idempotency_key,1,36) || ':0'
-        WHERE first.created_by=? AND (first.assignee=? OR first.assignee GLOB ?)
+        WHERE first.created_by=?
+        AND (first.assignee=? OR first.assignee GLOB ? OR (? != '' AND first.assignee=?))
         AND t.status NOT IN ('done','archived') LIMIT 1""",
-        (SOURCE, "captain-" + key, "captain-" + key + "-as-*")).fetchone():
+        (SOURCE, *_owner_assignees(key, workers[key]), workers[key].get("hermesProfile") or "")).fetchone():
         raise ValueError("Unfinished assignments")
     del workers[key]
     atomic_write(DIRECTORY / "profiles.json", json.dumps(workers))
+    (DIRECTORY / ".profiles-managed").touch()
 
 
 def sources(role):
@@ -377,14 +454,207 @@ def sources(role):
     return result
 
 
-def save_profile(data):
+def local_profiles():
+    root = ROOT / "profiles"
+    if not root.is_dir():
+        return []
+    names = []
+    for entry in sorted(root.iterdir(), key=lambda p: p.name.casefold()):
+        name = entry.name
+        if (name.startswith("captain-") or name == "default"
+                or entry.is_symlink() or not entry.is_dir()
+                or not HERMES_PROFILE_NAME.fullmatch(name)):
+            continue
+        names.append(name)
+    return names[:64]
+
+
+def _read_yaml_scalar(text, key):
+    match = re.search(rf"(?m)^[ \t]*{re.escape(key)}:[ \t]*(.+?)[ \t]*$", text)
+    if not match:
+        return ""
+    value = match.group(1).strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+        value = value[1:-1]
+    return " ".join(value.split())
+
+
+def local_profile_meta(names=None):
+    root = ROOT / "profiles"
+    meta = {}
+    for name in (names if names is not None else local_profiles()):
+        pfile = root / name / "profile.yaml"
+        title = ""
+        description = ""
+        if pfile.is_file() and not pfile.is_symlink() and pfile.stat().st_size <= 32768:
+            try:
+                raw = pfile.read_text(encoding="utf-8", errors="ignore")
+                title = _read_yaml_scalar(raw, "title")[:80]
+                description = _read_yaml_scalar(raw, "description")[:320]
+            except OSError:
+                pass
+        meta[name] = dict(title=title, description=description)
+    return meta
+
+
+def create_local_hermes_profile(slug, name, role, description, default_model):
+    if (not HERMES_PROFILE_NAME.fullmatch(slug)
+            or slug.startswith("captain-") or slug == "default"):
+        raise ValueError("Invalid Hermes profile name")
+    target = ROOT / "profiles" / slug
+    if target.exists() or target.is_symlink():
+        raise ValueError("Hermes profile already exists")
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        target.mkdir(mode=0o700, exist_ok=False)
+    except FileExistsError as exc:
+        raise ValueError("Hermes profile already exists") from exc
+    (target / "workspace").mkdir(mode=0o700, exist_ok=True)
+    provider = resolve_hermes_provider(default_model.get("provider", "")) or "openai-codex"
+    model_id = default_model.get("model") or DEFAULT_MODEL["model"]
+    effort = resolve_hermes_effort(default_model.get("effort", "")) or "low"
+    cfg = {
+        "model": {"default": model_id, "provider": provider},
+        "toolsets": ["all"],
+        "agent": {"max_turns": 30, "reasoning_effort": effort},
+        "gateway": {"standalone": True},
+    }
+    cfg_path = target / "config.yaml"
+    cfg_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    cfg_path.chmod(0o600)
+    safe_title = name.replace('"', "'")
+    safe_desc = (description or f"{name} ({role})").replace('"', "'")
+    (target / "profile.yaml").write_text(
+        f'description: "{safe_desc}"\ndescription_auto: false\n'
+        f'ui_meta:\n  hermes-bots:\n    title: "{safe_title}"\n    custom: true\n',
+        encoding="utf-8",
+    )
+    (target / "SOUL.md").write_text(
+        f"# {name}\n\n**Role:** {role}\n"
+        + (f"**Mission:** {description}\n" if description else "")
+        + f"\nYou are {name} (profile `{slug}`), a persistent named Hermes agent.\n",
+        encoding="utf-8",
+    )
+
+
+def resolve_hermes_provider(raw):
+    slug = (raw or "").strip().lower()
+    return PROVIDER_MAP.get(slug) if slug else None
+
+
+def resolve_hermes_effort(raw):
+    slug = (raw or "").strip().lower()
+    return slug if slug in HERMES_EFFORTS else None
+
+
+def validate_model(raw):
+    if not isinstance(raw, dict) or set(raw) != {"provider", "model", "effort"}:
+        raise ValueError("Invalid model")
+    provider = check_text(raw["provider"], 128)
+    model = check_text(raw["model"], 128)
+    effort = check_text(raw["effort"], 32)
+    if (not MODEL_PROVIDER_RE.fullmatch(provider)
+            or not MODEL_ID_RE.fullmatch(model)
+            or not MODEL_EFFORT_RE.fullmatch(effort)):
+        raise ValueError("Invalid model")
+    return dict(provider=provider, model=model, effort=effort)
+
+
+def validate_authorized_subagents(raw, self_key, workers, allowed_profiles):
+    if not isinstance(raw, list) or len(raw) > 24:
+        raise ValueError("Invalid authorized subagents")
+    clean, seen = [], set()
+    for item in raw:
+        if not isinstance(item, dict):
+            raise ValueError("Invalid subagent")
+        kind = item.get("kind")
+        if kind == "captain":
+            if set(item) != {"kind", "profileId"}:
+                raise ValueError("Invalid captain subagent")
+            pid = check_text(item["profileId"], 32)
+            if pid == self_key or pid not in workers:
+                raise ValueError("Invalid captain subagent")
+            sig = ("captain", pid)
+            entry = dict(kind="captain", profileId=pid)
+        elif kind == "profile":
+            if set(item) != {"kind", "profile"}:
+                raise ValueError("Invalid profile subagent")
+            pname = check_text(item["profile"], 64)
+            if not HERMES_PROFILE_NAME.fullmatch(pname) or pname not in allowed_profiles:
+                raise ValueError("Invalid profile subagent")
+            sig = ("profile", pname)
+            entry = dict(kind="profile", profile=pname)
+        elif kind == "model":
+            if set(item) != {"kind", "provider", "model", "effort"}:
+                raise ValueError("Invalid model subagent")
+            parsed = validate_model({k: item[k] for k in ("provider", "model", "effort")})
+            sig = ("model", parsed["provider"].casefold(), parsed["model"].casefold(), parsed["effort"].casefold())
+            entry = dict(kind="model", **parsed)
+        else:
+            raise ValueError("Invalid subagent")
+        if sig in seen:
+            raise ValueError("Duplicate subagent")
+        seen.add(sig)
+        clean.append(entry)
+    return clean
+
+
+def format_authorized_subagents(entries, workers):
+    lines = []
+    for item in entries:
+        kind = item["kind"]
+        if kind == "captain":
+            target = workers.get(item["profileId"])
+            label = f"{target['name']} ({item['profileId']})" if target else item["profileId"]
+            lines.append(f"- captain: {label}")
+        elif kind == "profile":
+            lines.append(f"- profile: {item['profile']}")
+        elif kind == "model":
+            parts = [p for p in (item["provider"], item["model"]) if p]
+            suffix = f" (effort: {item['effort']})" if item["effort"] else ""
+            lines.append(f"- model: {' / '.join(parts)}{suffix}")
+    return "\n".join(lines)
+
+
+def save_profile(data, *, create_hermes_profile=False):
     workers = profiles()
     key, role, name = data["id"], data["role"], data["name"].strip()
     current = workers.get(key)
     if current is None:
         if not re.fullmatch("p-[0-9a-f]{12}", key) or len(workers) >= 16 or profile(key).exists():
             raise ValueError("Invalid new profile")
-    prefs = {field: data.get(field, (current or PREFERENCES)[field]) for field in PREFERENCES}
+    prefs = {field: data.get(field, (current or PREFERENCES)[field]) for field in ("description", "alias", "notifications")}
+    default_model = validate_model(data.get("defaultModel", (current or PREFERENCES)["defaultModel"]))
+    existing_local = local_profiles()
+    raw_hermes = data.get("hermesProfile", (current or PREFERENCES)["hermesProfile"])
+    if raw_hermes is not None:
+        if not isinstance(raw_hermes, str):
+            raise ValueError("Invalid Hermes profile")
+        hermes_profile = check_text(raw_hermes, 64).strip()
+        if (not HERMES_PROFILE_NAME.fullmatch(hermes_profile)
+                or hermes_profile.startswith("captain-") or hermes_profile == "default"):
+            raise ValueError("Invalid Hermes profile")
+        if any((p.get("hermesProfile") or "").casefold() == hermes_profile.casefold()
+               for k, p in workers.items() if k != key):
+            raise ValueError("Hermes profile already linked")
+        if create_hermes_profile:
+            if hermes_profile in existing_local or (ROOT / "profiles" / hermes_profile).exists():
+                raise ValueError("Hermes profile already exists")
+        elif hermes_profile not in existing_local:
+            raise ValueError("Unknown Hermes profile")
+    else:
+        if create_hermes_profile:
+            raise ValueError("Missing Hermes profile name")
+        hermes_profile = None
+    allowed_subagent_profiles = set(existing_local)
+    if hermes_profile:
+        allowed_subagent_profiles.discard(hermes_profile)
+    authorized_subagents = validate_authorized_subagents(
+        data.get("authorizedSubagents", (current or PREFERENCES)["authorizedSubagents"]),
+        key,
+        workers,
+        allowed_subagent_profiles,
+    )
     alias = check_text(prefs["alias"], 32)
     check_text(prefs["description"], 320)
     if (not re.fullmatch("[a-zA-Z0-9_-]*", alias) or type(prefs["notifications"]) is not bool
@@ -414,24 +684,29 @@ def save_profile(data):
     if len(selected) > 6 or len(set(selected)) != len(selected) or set(selected) - allowed.keys():
         raise ValueError("Invalid skill selection")
     worker = dict(id=key, role=role, name=name, avatar=avatar,
-                  skills=selected, revision=revision + 1, **prefs)
+                  skills=selected, defaultModel=default_model,
+                  authorizedSubagents=authorized_subagents,
+                  hermesProfile=hermes_profile, revision=revision + 1, **prefs)
     if current and current.get("originalRole", current["role"]) != role:
         worker["originalRole"] = current.get("originalRole", current["role"])
-    worker_id = worker_name(worker)
-    ensure_worker(worker_id, role)
-    for skill in selected:
-        target = profile(worker_id) / "skills" / skill / "SKILL.md"
-        content = allowed[skill].read_bytes()
-        if target.resolve() != target or not re.search(
-                rb"(?m)^name:\s*" + skill.encode() + rb"\s*$", content):
-            raise ValueError("Unexpected skill")
-        if target.is_file():
-            if target.read_bytes() != content:
-                raise ValueError("Local skill has changed")
-        else:
-            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            with target.open("xb") as stream:
-                stream.write(content)
+    if create_hermes_profile and hermes_profile:
+        create_local_hermes_profile(hermes_profile, name, role, prefs["description"], default_model)
+    if not hermes_profile:
+        worker_id = worker_name(worker)
+        ensure_worker(worker_id, role)
+        for skill in selected:
+            target = profile(worker_id) / "skills" / skill / "SKILL.md"
+            content = allowed[skill].read_bytes()
+            if target.resolve() != target or not re.search(
+                    rb"(?m)^name:\s*" + skill.encode() + rb"\s*$", content):
+                raise ValueError("Unexpected skill")
+            if target.is_file():
+                if target.read_bytes() != content:
+                    raise ValueError("Local skill has changed")
+            else:
+                target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                with target.open("xb") as stream:
+                    stream.write(content)
     workers[key] = worker
     atomic_write(DIRECTORY / "profiles.json", json.dumps(workers))
 
@@ -505,9 +780,10 @@ def edit_rule(key, req):
     atomic_write(captain_file(key, "automations.json"), json.dumps(rules))
 
 
-def history(conn, key, thread):
+def history(conn, key, thread, worker=None):
     # Only carry explicit chat context across related runs. Hermes separately
     # includes its standard five recent one-line summaries for each role.
+    linked = (worker or {}).get("hermesProfile") or ""
     rows = conn.execute("""
         SELECT substr(first.body,1,900) AS prompt, substr(coalesce(nullif(last.result,''), (
             SELECT summary FROM task_runs WHERE task_id=last.id AND outcome='completed'
@@ -517,11 +793,12 @@ def history(conn, key, thread):
         FROM tasks first JOIN tasks last ON last.idempotency_key=substr(first.idempotency_key,1,36)||':2'
         JOIN tasks middle ON middle.idempotency_key=substr(first.idempotency_key,1,36)||':1'
         WHERE first.created_by=? AND first.idempotency_key LIKE '%:0'
-        AND (first.assignee=? OR first.assignee GLOB ?) AND last.status='done'
+        AND (first.assignee=? OR first.assignee GLOB ? OR (? != '' AND first.assignee=?))
+        AND last.status='done'
         AND coalesce((SELECT body FROM task_comments WHERE task_id=first.id
                       AND author='t3-thread' LIMIT 1), 'chat')=?
         ORDER BY first.rowid DESC LIMIT 3""",
-        (SOURCE, "captain-" + key, "captain-" + key + "-as-*", thread)).fetchall()
+        (SOURCE, "captain-" + key, "captain-" + key + "-as-*", linked, linked, thread)).fetchall()
     return "\n".join(json.dumps(dict(row), ensure_ascii=False) for row in reversed(rows))
 
 
@@ -529,13 +806,13 @@ def enqueue(kb, conn, key, role, brief, worker, revision, thread="chat"):
     if role not in SPECIALISTS or not check_text(brief, 6000).strip():
         raise ValueError("Invalid brief")
     worker_id = worker["id"]
-    assignee = worker_name(worker)
+    first_assignee = stage_assignee(worker)
     # One commit exposes the entire graph, its context and its crew instructions.
     with kb.write_txn(conn):
         existing = conn.execute("SELECT body, assignee FROM tasks WHERE idempotency_key=?",
                                 (key + ":0",)).fetchone()
         if existing:
-            if existing["body"] != brief or existing["assignee"] != "captain-" + assignee:
+            if existing["body"] != brief or existing["assignee"] != first_assignee:
                 raise ValueError("Conflicting retry")
             return
         if worker["role"] != role or (revision is not None and revision != worker["revision"]):
@@ -544,14 +821,24 @@ def enqueue(kb, conn, key, role, brief, worker, revision, thread="chat"):
         if worker["alias"] or worker["description"]:
             context["Captain"] = " ".join(filter(None, [
                 worker["name"], "@" + worker["alias"] if worker["alias"] else "", worker["description"]]))
+        if worker["authorizedSubagents"]:
+            context["Authorized subagents"] = format_authorized_subagents(
+                worker["authorizedSubagents"], profiles())
         if thread != "assignment":
-            context["Prior exchanges (reference only)"] = history(conn, worker_id, thread)
+            context["Prior exchanges (reference only)"] = history(conn, worker_id, thread, worker)
+        dm = worker.get("defaultModel") or DEFAULT_MODEL
+        model_override = dm["model"]
+        provider_override = resolve_hermes_provider(dm["provider"])
+        reasoning_effort = resolve_hermes_effort(dm["effort"])
         parents = []
-        for index, stage in enumerate((assignee, "review", "operations")):
+        for index, stage_target in enumerate((first_assignee, "captain-review", "captain-operations")):
             task = kb.create_task(
                 conn, board=BOARD, title=" ".join(brief.split())[:96],
-                body=brief, assignee="captain-" + stage, created_by=SOURCE,
+                body=brief, assignee=stage_target, created_by=SOURCE,
                 skills=worker["skills"] if index == 0 else None,
+                model_override=model_override if index == 0 else None,
+                provider_override=provider_override if index == 0 else None,
+                reasoning_effort=reasoning_effort if index == 0 else None,
                 parents=parents, workspace_kind="scratch", max_runtime_seconds=600,
                 max_retries=1, idempotency_key=f"{key}:{index}",
             )
@@ -634,15 +921,16 @@ def job_status(states):
 def conversation(conn, workers, key, before):
     if key not in workers:
         return None
+    linked = workers[key].get("hermesProfile") or ""
     rows = conn.execute("""
         SELECT substr(idempotency_key,1,36) AS job, created_at,
             (SELECT body FROM task_comments WHERE task_id=tasks.id AND author='t3-thread'
              LIMIT 1) AS thread
         FROM tasks WHERE created_by=? AND idempotency_key LIKE '%:0'
-        AND (assignee=? OR assignee GLOB ?)
+        AND (assignee=? OR assignee GLOB ? OR (? != '' AND assignee=?))
         AND (? IS NULL OR rowid < (SELECT rowid FROM tasks WHERE idempotency_key=?||':0'))
         ORDER BY rowid DESC LIMIT 9""", (SOURCE, "captain-" + key, "captain-" + key + "-as-*",
-                                         before, before)).fetchall()
+                                         linked, linked, before, before)).fetchall()
     selected_rows = list(reversed(rows[:8]))
     job_ids = [item["job"] for item in selected_rows]
     stage_map = {jid: [] for jid in job_ids}
@@ -680,6 +968,7 @@ def conversation(conn, workers, key, before):
                             steps=[stage_view(row, workers) for row in group]))
     return dict(profileId=key, workspace=str(DIRECTORY / "workspaces"),
                 instructions={name: instruction(key, name) for name in FILES},
+                chatThreadId=read_chat_thread(key),
                 deck=resolve_deck(key, entries if before is None else []),
                 automations=automations(key), entries=entries, older=len(rows) > 8)
 
@@ -704,10 +993,13 @@ def snapshot(conn, online, selected=None, profile_id=None, before=None):
         if rows:
             detail = dict(id=selected, brief=rows[0]["brief"],
                           steps=[stage_view(row, workers) for row in rows])
+    available = local_profiles()
     return dict(online=online, jobs=jobs, detail=detail,
                 profiles=[{k: v for k, v in p.items() if k != "originalRole"} for p in workers.values()],
                 conversation=conversation(conn, workers, profile_id, before),
-                availableSkills={role: list(sources(role)) for role in SPECIALISTS})
+                availableSkills={role: list(sources(role)) for role in SPECIALISTS},
+                availableProfiles=available,
+                availableProfileMeta=local_profile_meta(available))
 
 
 def handle(req, *, clock=None):
@@ -740,7 +1032,7 @@ def handle(req, *, clock=None):
         if profile_id is not None and profile_id not in profiles():
             raise ValueError("Unknown profile")
         if action == "saveProfile":
-            save_profile(req["profile"])
+            save_profile(req["profile"], create_hermes_profile=bool(req.get("createHermesProfile")))
             profile_id = req["profile"]["id"]
         elif action == "removeProfile":
             remove_profile(conn, profile_id, req["revision"])
@@ -748,6 +1040,8 @@ def handle(req, *, clock=None):
             save_instruction(profile_id, req)
         elif action == "saveDeck":
             save_deck(conn, profile_id, req)
+        elif action == "setChatThread":
+            save_chat_thread(profile_id, req["threadId"])
         elif action in ("saveAutomation", "deleteAutomation"):
             edit_rule(profile_id, req)
         elif action == "runAutomation" and online:
